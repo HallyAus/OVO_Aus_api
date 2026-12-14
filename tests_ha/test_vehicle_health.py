@@ -7,7 +7,7 @@ from custom_components.ovo_energy_au.const import DOMAIN
 
 async def test_known_vehicle_missing_on_reload_recovers_without_new_entities(hass, entry, client, loaded):
     registry = er.async_get(hass)
-    vehicle = {"id": "8f741258daab1221", "status": "Registered", "battery_soc_percent": 56}
+    vehicle = {"id": "fixture-car", "status": "Registered", "battery_soc_percent": 56}
     client.get_vehicle_data.return_value = [vehicle]
     await loaded.async_refresh()
     await hass.async_block_till_done()
