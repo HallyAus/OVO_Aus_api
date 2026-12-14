@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import base64
+import datetime
 import hashlib
+import io
 import json
 import os
 import platform
@@ -31,13 +34,49 @@ BASE_VERSION = "2026.10.4"
 SECURITY_BACKPORT = "ovo.pillow13.1"
 LOCAL_VERSION = f"{BASE_VERSION}+{SECURITY_BACKPORT}"
 PILLOW_VERSION = "13.0.0"
+# orjson 3.11.9 is affected by PYSEC-2026-4403, PYSEC-2026-4405 and
+# PYSEC-2026-4406, and upstream has no fixed release. 3.13.1.post1 is not an
+# orjson release: it is this build's compatibility wheel for meteorjson.
+ORJSON_UPSTREAM_VERSION = "3.11.9"
+ORJSON_SHIM_VERSION = "3.13.1.post1"
+METEORJSON_VERSION = "3.13.0"
+ORJSON_ADVISORIES = (
+    "PYSEC-2026-4403",
+    "PYSEC-2026-4405",
+    "PYSEC-2026-4406",
+)
+_ORJSON_PIN = f"orjson=={ORJSON_UPSTREAM_VERSION}".encode()
+_ORJSON_FIXED_PIN = f"orjson=={ORJSON_SHIM_VERSION}".encode()
+_ORJSON_COMMENT = (
+    b"  # Do not bump orjson until the very aggressive buffer resizing introduced in\n"
+    b"  # 3.12.0, which causes memory use to balloon, has been adjusted or a workaround\n"
+    b"  # is available.\n"
+)
+_ORJSON_COMMENT_FIXED = (
+    b"  # Upstream orjson has no release that fixes the December 2026 advisories.\n"
+    b"  # This pin is the reviewed meteorjson compatibility wheel, not an orjson release.\n"
+)
+ORJSON_SHIM_SOURCE = (
+    '"""Reviewed compatibility distribution for Home Assistant\'s orjson requirement.\n'
+    "\n"
+    "Upstream orjson has no release that fixes PYSEC-2026-4403, PYSEC-2026-4405 and\n"
+    "PYSEC-2026-4406. Packages in the Home Assistant test runtime require the\n"
+    "distribution name orjson. Importing it loads meteorjson, the fixed fork.\n"
+    '"""\n'
+    "\n"
+    "import sys\n"
+    "\n"
+    "import meteorjson\n"
+    "\n"
+    "sys.modules[__name__] = meteorjson\n"
+)
 BASE_COMMIT = "357cae5c598dfcd7a0ea7dc5b1facccd4ec6037b"  # pragma: allowlist secret -- public upstream Git commit
 UPSTREAM_PILLOW_COMMIT = "ae6f8602aab71b21505ff0974e7440fbff4aac21"  # pragma: allowlist secret -- public upstream Git commit
 SOURCE_URL = f"https://codeload.github.com/home-assistant/core/tar.gz/{BASE_COMMIT}"
 SOURCE_SHA256 = "09023dea97cfe7d37ae70f4cedcbd3c9177da79ad3d5f5dfc469ff425f8d6432"  # pragma: allowlist secret -- public source archive digest
 SOURCE_DATE_EPOCH = "1792872089"
 UPSTREAM_PATCH_SHA256 = "bb995998e00f6ad6b8561dbd5f342a131c42caa04d0ae94fe871beb49555c835"  # pragma: allowlist secret -- checked-in public patch digest
-BACKPORT_PATCH_SHA256 = "2929b83c9bb38cc7a5ef03d09c812f466df38f5769d6bee03f0b30e1e429af9c"  # pragma: allowlist secret -- checked-in public patch digest
+BACKPORT_PATCH_SHA256 = "21fb16dbdc2c112b84a32328ca8f01d7e4d18bb8e73531ed46c1a705be22e650"  # pragma: allowlist secret -- checked-in public patch digest
 BUILD_FRONTEND = "build==1.6.1"
 UPSTREAM_BUILD_BACKEND = "setuptools==84.0.0"
 BUILD_BACKEND = "setuptools==84.1.0"
@@ -158,6 +197,80 @@ def extract_source(archive: Path, destination: Path) -> None:
                 shutil.copyfileobj(data, output)
 
 
+def replace_orjson_pin(contents: bytes) -> bytes:
+    """Swap the unfixed orjson pin for the reviewed meteorjson compatibility wheel."""
+    if _ORJSON_COMMENT in contents:
+        if contents.count(_ORJSON_COMMENT) != 1:
+            raise ValueError("Unexpected upstream orjson comment")
+        contents = contents.replace(_ORJSON_COMMENT, _ORJSON_COMMENT_FIXED)
+    count = contents.count(_ORJSON_PIN)
+    if count == 0:
+        return contents
+    if count != 1:
+        raise ValueError("Unexpected upstream orjson pin")
+    return contents.replace(_ORJSON_PIN, _ORJSON_FIXED_PIN)
+
+
+def _record_digest(payload: bytes) -> str:
+    """PEP 427 record digest, URL-safe base64 without padding."""
+    return base64.urlsafe_b64encode(hashlib.sha256(payload).digest()).rstrip(b"=").decode()
+
+
+def orjson_shim_wheel_bytes() -> bytes:
+    """Build the deterministic compatibility wheel. It is not an orjson release."""
+    source = ORJSON_SHIM_SOURCE.encode()
+    metadata = (
+        "Metadata-Version: 2.3\n"
+        "Name: orjson\n"
+        f"Version: {ORJSON_SHIM_VERSION}\n"
+        "Summary: Meteorjson compatibility pin for the OVO Home Assistant security runtime\n"
+        "Requires-Python: >=3.10\n"
+        f"Requires-Dist: meteorjson=={METEORJSON_VERSION}\n"
+        "\n"
+        "Not an upstream orjson release. Importing orjson loads meteorjson.\n"
+    ).encode()
+    wheel = (
+        "Wheel-Version: 1.0\n"
+        "Generator: ovo-ha-security-build\n"
+        "Root-Is-Purelib: true\n"
+        "Tag: py3-none-any\n"
+    ).encode()
+    dist = f"orjson-{ORJSON_SHIM_VERSION}.dist-info"
+    files = {
+        "orjson/__init__.py": source,
+        f"{dist}/METADATA": metadata,
+        f"{dist}/WHEEL": wheel,
+    }
+    record = "".join(
+        f"{name},sha256={_record_digest(payload)},{len(payload)}\n" for name, payload in sorted(files.items())
+    )
+    files[f"{dist}/RECORD"] = f"{record}{dist}/RECORD,,\n".encode()
+    moment = datetime.datetime.fromtimestamp(int(SOURCE_DATE_EPOCH), datetime.timezone.utc)
+    date_time = (moment.year, moment.month, moment.day, moment.hour, moment.minute, moment.second)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        for name in sorted(files):
+            info = zipfile.ZipInfo(filename=name, date_time=date_time)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, files[name])
+    return buffer.getvalue()
+
+
+def orjson_shim_artifact(blob: bytes) -> dict:
+    """Identity of the compatibility wheel stored beside the Home Assistant wheel."""
+    return {
+        "meteorjson_version": METEORJSON_VERSION,
+        "orjson_advisories": list(ORJSON_ADVISORIES),
+        "orjson_shim_filename": f"orjson-{ORJSON_SHIM_VERSION}-py3-none-any.whl",
+        "orjson_shim_sha256": hashlib.sha256(blob).hexdigest(),
+        "orjson_shim_size_bytes": len(blob),
+        "orjson_shim_version": ORJSON_SHIM_VERSION,
+        "orjson_upstream_version": ORJSON_UPSTREAM_VERSION,
+    }
+
+
 def expected_backport_contents(source: Path) -> dict[str, bytes]:
     """Describe the entire allowed change, independent of the patch executable."""
     result = {}
@@ -165,7 +278,7 @@ def expected_backport_contents(source: Path) -> dict[str, bytes]:
         contents = (source / name).read_bytes()
         if contents.count(b"Pillow==12.3.0") != 1:
             raise ValueError(f"Unexpected upstream Pillow pin: {name}")
-        result[name] = contents.replace(b"Pillow==12.3.0", b"Pillow==13.0.0")
+        result[name] = replace_orjson_pin(contents.replace(b"Pillow==12.3.0", b"Pillow==13.0.0"))
     project = tomllib.loads((source / "pyproject.toml").read_text())
     if (project["project"]["name"] != "homeassistant"
             or project["project"]["version"] != BASE_VERSION
@@ -263,6 +376,10 @@ def verify_wheel(wheel: Path, expected: dict[str, bytes]) -> dict:
                   if re.match(r"(?i)^pillow\b", item)]
         if pillow != [f"Pillow=={PILLOW_VERSION}"]:
             raise ValueError("Security wheel metadata Pillow requirement mismatch")
+        orjson_requirement = [item for item in metadata.get_all("Requires-Dist", [])
+                              if re.match(r"(?i)^orjson\b", item)]
+        if orjson_requirement != [f"orjson=={ORJSON_SHIM_VERSION}"]:
+            raise ValueError("Security wheel metadata orjson requirement mismatch")
         for name, contents in expected.items():
             if name.startswith("homeassistant/") and archive.read(name) != contents:
                 raise ValueError(f"Security wheel source mismatch: {name}")
@@ -313,6 +430,7 @@ def build_security_runtime(output_dir: Path) -> Path:
         if len(built) != 1 or built[0].suffix != ".whl" or built[0].is_symlink():
             raise ValueError("Build must produce exactly one regular wheel")
         artifact = verify_wheel(built[0], expected)
+        shim = orjson_shim_wheel_bytes()
         provenance = {
             "schema_version": 1,
             "purpose": "OVO CI security runtime; not an official Home Assistant release",
@@ -339,10 +457,13 @@ def build_security_runtime(output_dir: Path) -> Path:
             "build_backend_fix_commit": BUILD_BACKEND_FIX_COMMIT,
             "python_version": platform.python_version(),
             **artifact,
+            **orjson_shim_artifact(shim),
         }
         wheel = output_dir / built[0].name
         with built[0].open("rb") as src, wheel.open("xb") as dst:
             shutil.copyfileobj(src, dst)
+        shim_path = output_dir / orjson_shim_artifact(shim)["orjson_shim_filename"]
+        shim_path.write_bytes(shim)
         with (output_dir / "provenance.json").open("x") as file:
             json.dump(provenance, file, indent=2, sort_keys=True)
             file.write("\n")

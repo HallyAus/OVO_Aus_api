@@ -2,7 +2,9 @@
 # python scripts/build_ha_security_runtime.py --output-dir /tmp/ovo-ha-security
 # pip install --find-links /tmp/ovo-ha-security -r requirements-test-ha.txt
 # The wheel consistently applies the upstream Pillow 13 fix to HA's dependency
-# metadata, runtime constraints and integration manifests. No resolver override.
+# metadata, runtime constraints and integration manifests. The same output
+# directory contains orjson==3.13.1.post1, the meteorjson compatibility wheel
+# required by that backport. No resolver override.
 homeassistant==2026.10.4+ovo.pillow13.1
 # This official harness accepts the stable base version's local backport.
 # Keep real HA tests separate from tests/, whose conftest mocks HA modules.

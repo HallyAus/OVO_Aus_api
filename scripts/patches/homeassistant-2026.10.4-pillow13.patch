@@ -1,5 +1,5 @@
 diff --git a/homeassistant/components/doods/manifest.json b/homeassistant/components/doods/manifest.json
-index 1694a024..9c79516d 100644
+index 1694a02..9c79516 100644
 --- a/homeassistant/components/doods/manifest.json
 +++ b/homeassistant/components/doods/manifest.json
 @@ -6,5 +6,5 @@
@@ -10,7 +10,7 @@ index 1694a024..9c79516d 100644
 +  "requirements": ["pydoods==1.0.2", "Pillow==13.0.0"]
  }
 diff --git a/homeassistant/components/generic/manifest.json b/homeassistant/components/generic/manifest.json
-index e59a2e42..68102e2a 100644
+index e59a2e4..68102e2 100644
 --- a/homeassistant/components/generic/manifest.json
 +++ b/homeassistant/components/generic/manifest.json
 @@ -7,5 +7,5 @@
@@ -21,7 +21,7 @@ index e59a2e42..68102e2a 100644
 +  "requirements": ["av==19.0.0", "Pillow==13.0.0"]
  }
 diff --git a/homeassistant/components/image_upload/manifest.json b/homeassistant/components/image_upload/manifest.json
-index 538db75f..0afa75ba 100644
+index 538db75..0afa75b 100644
 --- a/homeassistant/components/image_upload/manifest.json
 +++ b/homeassistant/components/image_upload/manifest.json
 @@ -7,5 +7,5 @@
@@ -32,7 +32,7 @@ index 538db75f..0afa75ba 100644
 +  "requirements": ["Pillow==13.0.0"]
  }
 diff --git a/homeassistant/components/matrix/manifest.json b/homeassistant/components/matrix/manifest.json
-index f5db114e..1ea1eb55 100644
+index f5db114..1ea1eb5 100644
 --- a/homeassistant/components/matrix/manifest.json
 +++ b/homeassistant/components/matrix/manifest.json
 @@ -6,5 +6,5 @@
@@ -43,7 +43,7 @@ index f5db114e..1ea1eb55 100644
 +  "requirements": ["matrix-nio==0.26.0", "Pillow==13.0.0", "aiofiles==25.1.0"]
  }
 diff --git a/homeassistant/components/proxy/manifest.json b/homeassistant/components/proxy/manifest.json
-index 0bc3f660..5cd10246 100644
+index 0bc3f66..5cd1024 100644
 --- a/homeassistant/components/proxy/manifest.json
 +++ b/homeassistant/components/proxy/manifest.json
 @@ -4,5 +4,5 @@
@@ -54,7 +54,7 @@ index 0bc3f660..5cd10246 100644
 +  "requirements": ["Pillow==13.0.0"]
  }
 diff --git a/homeassistant/components/qrcode/manifest.json b/homeassistant/components/qrcode/manifest.json
-index f2b95947..ad6d10c5 100644
+index f2b9594..ad6d10c 100644
 --- a/homeassistant/components/qrcode/manifest.json
 +++ b/homeassistant/components/qrcode/manifest.json
 @@ -6,5 +6,5 @@
@@ -65,7 +65,7 @@ index f2b95947..ad6d10c5 100644
 +  "requirements": ["Pillow==13.0.0", "pyzbar==0.1.9"]
  }
 diff --git a/homeassistant/components/seven_segments/manifest.json b/homeassistant/components/seven_segments/manifest.json
-index dc46f2c8..315b6dc8 100644
+index dc46f2c..315b6dc 100644
 --- a/homeassistant/components/seven_segments/manifest.json
 +++ b/homeassistant/components/seven_segments/manifest.json
 @@ -5,5 +5,5 @@
@@ -76,7 +76,7 @@ index dc46f2c8..315b6dc8 100644
 +  "requirements": ["Pillow==13.0.0"]
  }
 diff --git a/homeassistant/components/sighthound/manifest.json b/homeassistant/components/sighthound/manifest.json
-index bb537cce..9a61b87f 100644
+index bb537cc..9a61b87 100644
 --- a/homeassistant/components/sighthound/manifest.json
 +++ b/homeassistant/components/sighthound/manifest.json
 @@ -6,5 +6,5 @@
@@ -87,7 +87,7 @@ index bb537cce..9a61b87f 100644
 +  "requirements": ["Pillow==13.0.0", "simplehound==0.3"]
  }
 diff --git a/homeassistant/const.py b/homeassistant/const.py
-index 6c40cc8d..ff2791d5 100644
+index 6c40cc8..ff2791d 100644
 --- a/homeassistant/const.py
 +++ b/homeassistant/const.py
 @@ -24,6 +24,7 @@ APPLICATION_NAME: Final = "HomeAssistant"
@@ -99,11 +99,15 @@ index 6c40cc8d..ff2791d5 100644
  __version__: Final = f"{__short_version__}.{PATCH_VERSION}"
  REQUIRED_PYTHON_VER: Final[tuple[int, int, int]] = (3, 14, 2)
 diff --git a/homeassistant/package_constraints.txt b/homeassistant/package_constraints.txt
-index c217ab3f..3e8e1e0b 100644
+index c217ab3..38a0fad 100644
 --- a/homeassistant/package_constraints.txt
 +++ b/homeassistant/package_constraints.txt
-@@ -51,7 +51,7 @@ openai==3.10.0
- orjson==3.11.9
+@@ -48,10 +48,10 @@ Jinja2==3.1.6
+ lru-dict==1.4.1
+ mutagen==1.48.1
+ openai==3.10.0
+-orjson==3.11.9
++orjson==3.13.1.post1
  packaging>=23.1
  paho-mqtt==2.1.0
 -Pillow==12.3.0
@@ -112,7 +116,7 @@ index c217ab3f..3e8e1e0b 100644
  propcache==0.5.4
  psutil-home-assistant==0.0.1
 diff --git a/pyproject.toml b/pyproject.toml
-index e205844f..48a3c142 100644
+index e205844..3183ae0 100644
 --- a/pyproject.toml
 +++ b/pyproject.toml
 @@ -1,10 +1,10 @@
@@ -128,7 +132,7 @@ index e205844f..48a3c142 100644
  license = "Apache-2.0"
  license-files = ["LICENSE*", "homeassistant/backports/LICENSE*"]
  description = "Open-source home automation platform running on Python 3."
-@@ -58,7 +58,7 @@ dependencies = [
+@@ -58,13 +58,12 @@ dependencies = [
    "PyJWT==2.15.1",
    # PyJWT has loose dependency. We want the latest one.
    "cryptography==50.0.1",
@@ -136,14 +140,26 @@ index e205844f..48a3c142 100644
 +  "Pillow==13.0.0",
    "propcache==0.5.4",
    "pyopenssl==26.4.0",
-   # Do not bump orjson until the very aggressive buffer resizing introduced in
+-  # Do not bump orjson until the very aggressive buffer resizing introduced in
+-  # 3.12.0, which causes memory use to balloon, has been adjusted or a workaround
+-  # is available.
+-  "orjson==3.11.9",
++  # Upstream orjson has no release that fixes the December 2026 advisories.
++  # This pin is the reviewed meteorjson compatibility wheel, not an orjson release.
++  "orjson==3.13.1.post1",
+   "packaging>=23.1",
+   "psutil-home-assistant==0.0.1",
+   "python-slugify==9.1.2",
 diff --git a/requirements.txt b/requirements.txt
-index 6dbd2efb..c5cb4e50 100644
+index 6dbd2ef..a103083 100644
 --- a/requirements.txt
 +++ b/requirements.txt
-@@ -37,7 +37,7 @@ lru-dict==1.4.1
+@@ -35,9 +35,9 @@ infrared-protocols==10.1.0
+ Jinja2==3.1.6
+ lru-dict==1.4.1
  mutagen==1.48.1
- orjson==3.11.9
+-orjson==3.11.9
++orjson==3.13.1.post1
  packaging>=23.1
 -Pillow==12.3.0
 +Pillow==13.0.0
@@ -151,7 +167,7 @@ index 6dbd2efb..c5cb4e50 100644
  propcache==0.5.4
  psutil-home-assistant==0.0.1
 diff --git a/requirements_all.txt b/requirements_all.txt
-index 5c0da012..11a5cc39 100644
+index 5c0da01..11a5cc3 100644
 --- a/requirements_all.txt
 +++ b/requirements_all.txt
 @@ -41,7 +41,7 @@ PSNAWP==3.0.3

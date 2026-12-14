@@ -6,6 +6,8 @@ Volatile project state for coding agents and maintainers. Update this file when 
 
 GitHub and the household installation both reported 4.12.0 at review time. This branch adds referral aggregates, source health, rate and estimate corrections, and optional local dashboard examples. These changes are not in the 4.12.0 release. Keep the existing release gates. Recheck GitHub before making a new release.
 
+The Home Assistant dependency security job failed on main `6f1fffa` because `orjson==3.11.9` matches PYSEC-2026-4403, PYSEC-2026-4405 and PYSEC-2026-4406. Upstream orjson has no fixed release. The test backport now depends on `orjson==3.13.1.post1`, a compatibility wheel built next to the Home Assistant wheel that imports `meteorjson==3.13.0`. That wheel is not an upstream orjson release and is not installed into users' Home Assistant.
+
 The following November and October release and runner observations are historical.
 
 ## PR #92 review — 2026-11-02 Sydney

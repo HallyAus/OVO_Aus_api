@@ -141,6 +141,39 @@ def test_full_backport_changes_only_pins_and_explicit_distribution_identity(upst
     assert (upstream_source / "homeassistant/package_constraints.txt").read_text().startswith("Pillow==12.3.0")
 
 
+def test_backport_replaces_the_unfixed_orjson_pin(upstream_source):
+    """The reviewed runtime cannot keep the orjson release OSV reports as vulnerable."""
+    for name in ("requirements.txt", "homeassistant/package_constraints.txt"):
+        path = upstream_source / name
+        path.write_bytes(path.read_bytes() + b"orjson==3.11.9\n")
+    project = upstream_source / "pyproject.toml"
+    project.write_text(project.read_text().replace(
+        'dependencies = ["Pillow==12.3.0", "other==1.0"]\n',
+        'dependencies = ["Pillow==12.3.0", "orjson==3.11.9", "other==1.0"]\n',
+    ))
+    expected = builder.expected_backport_contents(upstream_source)
+    for name in ("requirements.txt", "homeassistant/package_constraints.txt", "pyproject.toml"):
+        assert b"orjson==3.11.9" not in expected[name]
+        assert b"orjson==3.13.1.post1" in expected[name]
+    assert b"other==1.0" in expected["pyproject.toml"]
+    duplicate = upstream_source / "requirements.txt"
+    duplicate.write_bytes(duplicate.read_bytes() + b"orjson==3.11.9\n")
+    with pytest.raises(ValueError, match="orjson pin"):
+        builder.expected_backport_contents(upstream_source)
+
+
+def test_orjson_compatibility_wheel_names_meteorjson_and_is_deterministic():
+    first = builder.orjson_shim_wheel_bytes()
+    second = builder.orjson_shim_wheel_bytes()
+    assert first == second
+    with zipfile.ZipFile(io.BytesIO(first)) as archive:
+        source = archive.read("orjson/__init__.py").decode()
+        metadata = archive.read(f"orjson-{builder.ORJSON_SHIM_VERSION}.dist-info/METADATA").decode()
+    assert "import meteorjson" in source
+    assert f"Requires-Dist: meteorjson=={builder.METEORJSON_VERSION}" in metadata
+    assert f"Version: {builder.ORJSON_SHIM_VERSION}" in metadata
+
+
 def test_build_backend_fix_is_explicit_and_preserves_original_source_expectation(upstream_source):
     original = tomllib.loads((upstream_source / "pyproject.toml").read_text())
     patched = tomllib.loads(builder.expected_backport_contents(upstream_source)["pyproject.toml"].decode())
@@ -193,6 +226,7 @@ def _wheel(tmp_path, expected, *, metadata_version=None, pillow="13.0.0", altere
         "Metadata-Version: 2.4\nName: homeassistant\n"
         f"Version: {metadata_version or builder.LOCAL_VERSION}\n"
         f"Requires-Dist: Pillow=={pillow}\n"
+        f"Requires-Dist: orjson=={builder.ORJSON_SHIM_VERSION}\n"
     )
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(f"homeassistant-{builder.LOCAL_VERSION}.dist-info/METADATA", metadata)

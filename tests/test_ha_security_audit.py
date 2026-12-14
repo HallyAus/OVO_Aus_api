@@ -21,6 +21,8 @@ def _inventory():
         {"name": "homeassistant", "version": build.LOCAL_VERSION},
         {"name": "Pillow", "version": build.PILLOW_VERSION},
         {"name": "PyJWT", "version": "2.15.1"},
+        {"name": "orjson", "version": build.ORJSON_SHIM_VERSION},
+        {"name": "meteorjson", "version": build.METEORJSON_VERSION},
     ]
 
 
@@ -35,6 +37,7 @@ def provenance(tmp_path):
     metadata = (
         "Metadata-Version: 2.4\nName: homeassistant\n"
         f"Version: {build.LOCAL_VERSION}\nRequires-Dist: Pillow=={build.PILLOW_VERSION}\n"
+        f"Requires-Dist: orjson=={build.ORJSON_SHIM_VERSION}\n"
     )
     constants = (
         "MAJOR_VERSION: int = 2026\nMINOR_VERSION: int = 10\nPATCH_VERSION: str = '4'\n"
@@ -72,7 +75,13 @@ def provenance(tmp_path):
         "wheel_filename": wheel.name,
         "wheel_sha256": build.file_sha256(wheel),
         "wheel_size_bytes": wheel.stat().st_size,
+        **build.orjson_shim_artifact(build.orjson_shim_wheel_bytes()),
     }
+    shim_name, shim_bytes = (
+        build.orjson_shim_artifact(build.orjson_shim_wheel_bytes())["orjson_shim_filename"],
+        build.orjson_shim_wheel_bytes(),
+    )
+    (tmp_path / shim_name).write_bytes(shim_bytes)
     path = tmp_path / "provenance.json"
     path.write_text(json.dumps(data))
     return path, data, wheel
@@ -250,6 +259,16 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
     pillow = purelib / f"pillow-{build.PILLOW_VERSION}.dist-info"
     pillow.mkdir()
     (pillow / "METADATA").write_text(f"Name: Pillow\nVersion: {build.PILLOW_VERSION}\n")
+    for name, dist_version in (
+        ("orjson", build.ORJSON_SHIM_VERSION),
+        ("meteorjson", build.METEORJSON_VERSION),
+    ):
+        dist_info = purelib / f"{name}-{dist_version}.dist-info"
+        dist_info.mkdir()
+        (dist_info / "METADATA").write_text(f"Name: {name}\nVersion: {dist_version}\n")
+    shim_package = purelib / "orjson"
+    shim_package.mkdir()
+    (shim_package / "__init__.py").write_text(build.ORJSON_SHIM_SOURCE)
     marker = tmp_path / "unsafe-import-executed"
     if tamper:
         (purelib / "homeassistant/__init__.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
@@ -258,5 +277,10 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
         assert not marker.exists()
     else:
         runtime, inventory = audit.collect_runtime(str(python), manifest)
-        assert inventory == {"homeassistant": build.LOCAL_VERSION, "pillow": build.PILLOW_VERSION}
+        assert inventory == {
+            "homeassistant": build.LOCAL_VERSION,
+            "meteorjson": build.METEORJSON_VERSION,
+            "orjson": build.ORJSON_SHIM_VERSION,
+            "pillow": build.PILLOW_VERSION,
+        }
         assert runtime["verified_wheel_files"] == len(manifest)

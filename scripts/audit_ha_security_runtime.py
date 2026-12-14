@@ -40,7 +40,9 @@ import json
 import sys
 from pathlib import Path
 
-expected = json.load(sys.stdin)
+payload = json.load(sys.stdin)
+expected = payload["wheel_files"]
+expected_orjson = payload["orjson_init"]
 distribution = metadata.distribution("homeassistant")
 mismatches = []
 for relative, digest in expected.items():
@@ -54,6 +56,12 @@ for relative, digest in expected.items():
         mismatches.append(relative)
 if mismatches:
     print(json.dumps({"wheel_mismatches": mismatches}))
+    raise SystemExit(1)
+
+orjson_distribution = metadata.distribution("orjson")
+orjson_init = Path(orjson_distribution.locate_file("orjson/__init__.py"))
+if orjson_init.is_symlink() or not orjson_init.is_file() or orjson_init.read_text() != expected_orjson:
+    print(json.dumps({"orjson_shim_mismatch": True}))
     raise SystemExit(1)
 
 from homeassistant import const
@@ -96,6 +104,7 @@ def verified_provenance(path: Path) -> tuple[dict, dict[str, str]]:
         "build_backend": build.BUILD_BACKEND,
         "build_backend_advisory": build.BUILD_BACKEND_ADVISORY,
         "build_backend_fix_commit": build.BUILD_BACKEND_FIX_COMMIT,
+        **build.orjson_shim_artifact(build.orjson_shim_wheel_bytes()),
     }
     if not isinstance(provenance, dict) or any(provenance.get(key) != value for key, value in expected.items()):
         raise AuditError("Runtime provenance does not match the reviewed backport")
@@ -108,6 +117,10 @@ def verified_provenance(path: Path) -> tuple[dict, dict[str, str]]:
     artifact = build.verify_wheel(wheel, {})
     if any(provenance.get(key) != value for key, value in artifact.items()):
         raise AuditError("Provenance wheel hash or size does not match the artifact")
+    shim_name = f"orjson-{build.ORJSON_SHIM_VERSION}-py3-none-any.whl"
+    shim = path.parent / shim_name
+    if shim.is_symlink() or not shim.is_file() or shim.read_bytes() != build.orjson_shim_wheel_bytes():
+        raise AuditError("Orjson compatibility wheel does not match the reviewed shim")
 
     manifest = {}
     with zipfile.ZipFile(wheel) as archive:
@@ -157,6 +170,10 @@ def dependency_inventory(rows: list[dict]) -> dict[str, str]:
         raise AuditError("Runtime is not the reviewed, explicitly labeled HA backport")
     if result.get("pillow") != build.PILLOW_VERSION:
         raise AuditError("Runtime Pillow does not match the patched requirement")
+    if result.get("orjson") != build.ORJSON_SHIM_VERSION:
+        raise AuditError("Runtime orjson is not the reviewed meteorjson compatibility wheel")
+    if result.get("meteorjson") != build.METEORJSON_VERSION:
+        raise AuditError("Runtime meteorjson does not match the reviewed fork")
     return dict(sorted(result.items()))
 
 
@@ -164,7 +181,10 @@ def collect_runtime(runtime_python: str, manifest: dict[str, str]) -> tuple[dict
     """Read the actual runtime and verify every wheel file without modifying it."""
     completed = subprocess.run(
         [runtime_python, "-I", "-c", RUNTIME_INVENTORY],
-        input=json.dumps(manifest), capture_output=True, text=True, check=False, timeout=120,
+        input=json.dumps({
+            "wheel_files": manifest,
+            "orjson_init": build.ORJSON_SHIM_SOURCE,
+        }), capture_output=True, text=True, check=False, timeout=120,
     )
     if completed.returncode != 0:
         raise AuditError("Runtime inventory or installed-wheel verification failed")
