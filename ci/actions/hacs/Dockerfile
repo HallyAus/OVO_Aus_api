@@ -1,1 +1,1 @@
-FROM ghcr.io/hacs/action:main@sha256:187499a09c5d41f9f0d42ff80d203ed87b974c028290140913b61e005fb0aab2
+FROM ghcr.io/hacs/action:main@sha256:cd00fe11ceb74bd469c8511c32d37020c6bb42542d42d37a75be0878c28912a1
