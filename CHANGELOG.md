@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.13.2](docs/releases/v4.13.2.md) - 2026-12-14
+
+- Keep unlabelled free hours separate from peak and off-peak, expose hourly and daily usage, and require actual OVO charges for cost totals (#63, #74).
+- Apply explicit tariff price overrides and allow restoring automatic prices (#82).
+- Preserve billing device identity and recover EV sensors after delayed vehicle discovery (#102).
+- Correct charging preference, schedule and battery capacity sensor metadata.
+
 ## [4.13.1](docs/releases/v4.13.1.md) - 2026-12-14
 
 - Bundled four dashboard templates using built-in Home Assistant cards, with an optional referral helper package.

@@ -175,6 +175,15 @@ class OVOEnergySensor(OVOBaseSensor):
 
         attrs = {}
 
+        if self._sensor_key in {"tou_peak_consumption", "tou_off_peak_consumption"}:
+            period = "peak" if self._sensor_key == "tou_peak_consumption" else "off_peak"
+            hourly = self.coordinator.data.get("hourly") or {}
+            bucket = hourly.get("time_of_use", {}).get(period, {})
+            return {
+                "daily_breakdown": bucket.get("daily_breakdown", {}),
+                "hourly_breakdown": bucket.get("hourly_breakdown", {}),
+            }
+
         # Add week comparison details
         if "week_comparison" in self._sensor_key:
             week_data = self.coordinator.data.get("week_comparison", {})

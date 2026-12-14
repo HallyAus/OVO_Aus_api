@@ -12,12 +12,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_source_versions_agree_with_prepared_release():
     manifest = json.loads((ROOT / "custom_components/ovo_energy_au/manifest.json").read_text())
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    assert manifest["version"] == project["project"]["version"] == "4.13.1"
+    assert manifest["version"] == project["project"]["version"] == "4.13.2"
     version = manifest["version"]
     assert (ROOT / f"docs/releases/v{version}.md").is_file()
 
 
-@pytest.mark.parametrize("version", ["4.12.0", "4.13.0", "4.13.1"])
+@pytest.mark.parametrize("version", ["4.12.0", "4.13.0", "4.13.1", "4.13.2"])
 @pytest.mark.parametrize("referral", [
     "daniel16485",
     "https://www.ovoenergy.com.au/refer/daniel16485",

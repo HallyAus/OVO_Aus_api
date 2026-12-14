@@ -240,6 +240,8 @@ class TestTimeOfUseSensors:
     """
 
     TOU_KEYS = {
+        "tou_peak_cost",
+        "tou_off_peak_cost",
         "tou_peak_consumption",
         "tou_off_peak_consumption",
     }
@@ -251,19 +253,19 @@ class TestTimeOfUseSensors:
         raise AssertionError(f"sensor {key!r} not found in ANALYTICS_SENSORS")
 
     def test_tou_sensors_exist(self):
-        """Both TOU split consumption sensors must be defined. (Cost sensors are
-        intentionally absent: the hourly API has no per-hour cost data.)"""
+        """Expose costs only when supporting charge data exists."""
         defined = {s[0] for s in ANALYTICS_SENSORS}
         missing = self.TOU_KEYS - defined
         assert not missing, f"TOU sensors missing from ANALYTICS_SENSORS: {missing}"
-        # Cost sensors must NOT exist (would always read 0).
-        assert "tou_peak_cost" not in defined
-        assert "tou_off_peak_cost" not in defined
+        for key in ("tou_peak_cost", "tou_off_peak_cost"):
+            assert self._value_fn(key)({"hourly": {"time_of_use": {
+                "peak": {"cost": None}, "off_peak": {"cost": None}
+            }}}) is None
 
     def test_tou_value_fns_read_real_data(self):
         """value_fns must extract peak/off_peak consumption from the
         coordinator.data[hourly][time_of_use] structure produced by
-        analytics.hourly._compute_tou_breakdown / _split_other_by_window."""
+        analytics.hourly._compute_tou_breakdown / _classify_grid_hours."""
         data = {
             "hourly": {
                 "time_of_use": {

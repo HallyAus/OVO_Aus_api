@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timedelta
+from math import isfinite
 
 from homeassistant.util import dt as dt_util
 
 from ..const import AU_TIMEZONE, PLAN_FREE_3, PLAN_FREE_4
 from ..models import PlanConfig
+from ..tariffs import detect_plan_type, get_current_agreement
 from ..time_utils import parse_ovo_datetime
 
 _LOGGER = logging.getLogger(__name__)
@@ -34,6 +36,8 @@ def process_hourly_data(
     plan_config: PlanConfig,
     start_date: date | None = None,
     end_date: date | None = None,
+    *,
+    agreements: dict | None = None,
 ) -> dict:
     """Process hourly data into entries, totals, TOU breakdown, and tracking.
 
@@ -42,7 +46,7 @@ def process_hourly_data(
     if data is None:
         data = {}
 
-    processed = {
+    processed: dict = {
         "solar_entries": [],
         "grid_entries": [],
         "return_to_grid_entries": [],
@@ -96,12 +100,9 @@ def process_hourly_data(
     # Build timeline for analytics
     timeline = _build_timeline(processed)
 
-    # TOU breakdown
+    # Classify once so hourly, daily and seven-day totals always agree.
+    _classify_grid_hours(timeline, plan_config, agreements)
     processed["time_of_use"] = _compute_tou_breakdown(timeline)
-
-    # Re-bucket OTHER usage into peak/off-peak when the user configured a
-    # distributor-specific window (Free plans can report TOU usage as OTHER).
-    _split_other_by_window(processed["time_of_use"], timeline, plan_config)
 
     # Free and EV usage tracking (Bug 1 fix: use AEST instead of UTC).
     # Use dt_util.now() so tests can freeze time via the HA mock; astimezone()
@@ -142,7 +143,7 @@ def _filter_entries_by_date(
 
 def _aggregate_hourly_rates(grid_entries: list[dict]) -> dict:
     """Aggregate grid entries by rate type."""
-    aggregation = {}
+    aggregation: dict[str, dict] = {}
     for entry in grid_entries:
         rates_list = entry.get("rates") or []
         if not isinstance(rates_list, list):
@@ -159,9 +160,9 @@ def _aggregate_hourly_rates(grid_entries: list[dict]) -> dict:
                 aggregation[rate_type] = {"consumption": 0, "charge": 0, "hours": 0, "_seen_hours": set()}
 
             charge_obj = rate_entry.get("charge") or {}
-            charge_value = abs(charge_obj.get("value", 0)) if isinstance(charge_obj, dict) else 0
+            charge_value = _charge_amount(charge_obj) or 0
 
-            aggregation[rate_type]["consumption"] += rate_entry.get("consumption", 0)
+            aggregation[rate_type]["consumption"] += rate_entry.get("consumption", 0) or 0
             aggregation[rate_type]["charge"] += charge_value
             if period_from not in aggregation[rate_type]["_seen_hours"]:
                 aggregation[rate_type]["_seen_hours"].add(period_from)
@@ -173,6 +174,14 @@ def _aggregate_hourly_rates(grid_entries: list[dict]) -> dict:
         del aggregation[rt]["_seen_hours"]  # Clean up internal tracking
 
     return aggregation
+
+
+def _charge_amount(charge: object) -> float | None:
+    """Only a finite charge supplied by OVO is evidence of a dollar amount."""
+    value = charge.get("value") if isinstance(charge, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not isfinite(value):
+        return None
+    return abs(value)
 
 
 def _build_timeline(processed: dict) -> list[dict]:
@@ -194,7 +203,7 @@ def _build_timeline(processed: dict) -> list[dict]:
             "consumption": entry.get("consumption", 0) or 0,
             "type": "solar",
             "charge_type": charge.get("type", "DEBIT") if isinstance(charge, dict) else "DEBIT",
-            "charge_value": charge.get("value", 0) if isinstance(charge, dict) else 0,
+            "charge_value": _charge_amount(charge) or 0,
         })
 
     for entry in processed["grid_entries"]:
@@ -209,20 +218,24 @@ def _build_timeline(processed: dict) -> list[dict]:
                 if not isinstance(rate_entry, dict):
                     continue
                 rate_charge = rate_entry.get("charge") or {}
+                amount = _charge_amount(rate_charge)
+                if amount is None and len(rates_list) == 1 and rate_entry.get("consumption") == entry["consumption"]:
+                    amount = _charge_amount(charge)
                 timeline.append({
                     "timestamp": ts,
                     "hour": ts.hour,
                     "consumption": rate_entry.get("consumption", 0) or 0,
                     "type": "grid",
-                    "charge_type": rate_entry.get("type", "OTHER"),
-                    "charge_value": rate_charge.get("value", 0) if isinstance(rate_charge, dict) else 0,
+                    "charge_type": rate_entry.get("type") or "OTHER",
+                    "charge_value": amount or 0,
+                    "charge_known": amount is not None,
                 })
         else:
             # No rate breakdown. The OVO hourly API returns rates: null AND
             # charge: null, so there is no per-hour rate/cost signal at all —
             # entry-level charge.type is only a DEBIT/CREDIT direction, never a
             # TOU rate. Label this as unclassified grid usage ("other") so the
-            # Free 3 peak/off-peak window split (_split_other_by_window) can
+            # Free 3 peak/off-peak window split (_classify_grid_hours) can
             # re-bucket it by hour. Previously this defaulted to "DEBIT" ->
             # "shoulder", which silently broke the #63/#74 split on real data
             # (the split only re-buckets entries labelled "OTHER").
@@ -232,7 +245,8 @@ def _build_timeline(processed: dict) -> list[dict]:
                 "consumption": entry.get("consumption", 0) or 0,
                 "type": "grid",
                 "charge_type": "OTHER",
-                "charge_value": charge.get("value", 0) if isinstance(charge, dict) else 0,
+                "charge_known": _charge_amount(charge) is not None,
+                "charge_value": _charge_amount(charge) or 0,
             })
 
     timeline.sort(key=lambda x: x["timestamp"])
@@ -244,88 +258,70 @@ def _parse_timestamp(period_from: str) -> datetime | None:
     return parse_ovo_datetime(period_from)
 
 
-def _compute_tou_breakdown(timeline: list[dict]) -> dict:
-    """Compute time-of-use consumption/cost breakdown."""
-    tou = {
-        period: {"consumption": 0.0, "cost": 0.0, "hours": 0}
-        for period in [
-            "peak",
-            "shoulder",
-            "off_peak",
-            "super_off_peak",
-            "ev_offpeak",
-            "free",
-            "other",
-        ]
-    }
-
-    for entry in timeline:
-        # TOU is a breakdown of GRID consumption by time of use; solar
-        # generation entries are not grid usage and must not inflate it.
-        if entry.get("type") != "grid":
-            continue
-        charge_type = entry.get("charge_type", "OTHER")
-        consumption = entry["consumption"]
-        charge_value = abs(entry.get("charge_value", 0))
-
-        if charge_type == "CREDIT" or consumption <= 0:
-            continue
-
-        period = _CHARGE_TYPE_TO_PERIOD.get(charge_type, "other")
-        tou[period]["consumption"] += consumption
-        tou[period]["cost"] += charge_value
-        tou[period]["hours"] += 1
-
-    for period in tou:
-        tou[period]["consumption"] = round(tou[period]["consumption"], 2)
-        tou[period]["cost"] = round(tou[period]["cost"], 2)
-
-    return tou
-
-
-def _split_other_by_window(
-    tou: dict,
-    timeline: list[dict],
-    plan_config: PlanConfig,
+def _classify_grid_hours(
+    timeline: list[dict], plan: PlanConfig, agreements: dict | None,
 ) -> None:
-    """Re-bucket OTHER entries into peak/off_peak using the configured window.
-
-    Some OVO plans deliver PEAK/OFF_PEAK usage as OTHER, so users can configure
-    peak_start_hour/peak_end_hour to recover a TOU split. The window is
-    [start, end) in local Australian hours and supports overnight windows
-    (start > end, e.g. 21 -> 7). Mutates tou in place; no-op when the window
-    is not configured.
-    """
-    if not plan_config.has_other_split_window:
-        return
-
-    start = plan_config.peak_start_hour
-    end = plan_config.peak_end_hour
-
-    for entry in timeline:
-        if entry.get("charge_type") != "OTHER":
+    """Respect explicit rate labels and the agreement in effect on each date."""
+    by_day: dict[date, str | None] = {}
+    for row in timeline:
+        if row["type"] != "grid" or row["charge_type"] != "OTHER":
             continue
-        consumption = entry["consumption"]
-        if consumption <= 0:
+        day = row["timestamp"].date()
+        if day not in by_day:
+            name: str | None = plan.plan_type
+            if isinstance(agreements, dict) and agreements.get("productAgreements"):
+                product = get_current_agreement(agreements, on_date=day).get("product")
+                # Do not project today's schedule into a gap in contract history.
+                name = detect_plan_type(product.get("displayName") or "") if isinstance(product, dict) else None
+            by_day[day] = name
+        active = by_day[day]
+        if active is None:
             continue
-        charge_value = abs(entry.get("charge_value", 0))
+        hour = row["hour"]
+        free_end = {PLAN_FREE_3: 14, PLAN_FREE_4: 15}.get(active)
+        if free_end and 11 <= hour < free_end:
+            # A conflicting nonzero charge is not evidence of free usage.
+            if not row["charge_value"]:
+                row["charge_type"] = "FREE"
+            continue
+        if active != plan.plan_type or not plan.has_other_split_window:
+            continue
+        start, end = plan.peak_start_hour, plan.peak_end_hour
+        if start is None or end is None:
+            continue
+        in_peak = start <= hour < end if start < end else hour >= start or hour < end
+        row["charge_type"] = "PEAK" if in_peak else "OFF_PEAK"
 
-        hour = entry["hour"]
-        in_peak = (start <= hour < end) if start < end else (hour >= start or hour < end)
-        target = "peak" if in_peak else "off_peak"
 
-        tou[target]["consumption"] += consumption
-        tou[target]["cost"] += charge_value
-        tou[target]["hours"] += 1
-        tou["other"]["consumption"] -= consumption
-        tou["other"]["cost"] -= charge_value
-        tou["other"]["hours"] -= 1
+def _compute_tou_breakdown(timeline: list[dict]) -> dict:
+    """Aggregate imports without rounding individual charges or losing DST folds."""
+    tou: dict[str, dict] = {
+        period: {"consumption": 0.0, "cost": 0.0, "hours": 0,
+                 "daily_breakdown": {}, "hourly_breakdown": {}}
+        for period in ("peak", "shoulder", "off_peak", "super_off_peak", "ev_offpeak", "free", "other")
+    }
+    for row in timeline:
+        if row["type"] != "grid" or row["charge_type"] == "CREDIT" or row["consumption"] <= 0:
+            continue
+        bucket = tou[_CHARGE_TYPE_TO_PERIOD.get(row["charge_type"], "other")]
+        ts = row["timestamp"]
+        day, hour = ts.date().isoformat(), ts.isoformat(timespec="minutes")
+        for series, key in (("daily_breakdown", day), ("hourly_breakdown", hour)):
+            bucket[series][key] = bucket[series].get(key, 0.0) + row["consumption"]
+        bucket["consumption"] += row["consumption"]
+        if not row["charge_known"]:
+            bucket["cost"] = None
+        elif bucket["cost"] is not None:
+            bucket["cost"] += row["charge_value"]
 
-    # Re-round and clamp float residue from subtracting unrounded values
-    for period in tou:
-        tou[period]["consumption"] = max(0.0, round(tou[period]["consumption"], 2))
-        tou[period]["cost"] = max(0.0, round(tou[period]["cost"], 2))
-        tou[period]["hours"] = max(0, tou[period]["hours"])
+    for bucket in tou.values():
+        bucket["hours"] = len(bucket["hourly_breakdown"])
+        bucket["consumption"] = round(bucket["consumption"], 2)
+        if bucket["cost"] is not None:
+            bucket["cost"] = round(bucket["cost"], 2) if bucket["hours"] else None
+        for series in ("daily_breakdown", "hourly_breakdown"):
+            bucket[series] = {key: round(value, 6) for key, value in bucket[series].items()}
+    return tou
 
 
 def _add_usage_tracking(
@@ -345,6 +341,8 @@ def _add_usage_tracking(
     ev_yearly = {"consumption": 0.0, "cost": 0.0, "cost_saved": 0.0, "hours": 0}
 
     for entry in timeline:
+        if entry.get("type") != "grid":
+            continue
         # Convert entry timestamps to AEST before comparing (Bug 1 fix)
         ts = entry["timestamp"].astimezone(AU_TIMEZONE) if entry["timestamp"].tzinfo else entry["timestamp"]
         charge_type = entry.get("charge_type", "DEBIT")
@@ -402,7 +400,7 @@ def _add_usage_tracking(
 def _compute_heatmap(timeline: list[dict]) -> dict:
     """Compute day-of-week x hour average consumption heatmap."""
     # First aggregate consumption per unique (date, hour) to avoid double-counting (Bug 3 fix)
-    hour_totals = {}  # {(date_str, hour): consumption}
+    hour_totals: dict[tuple[str, int], float] = {}
     for entry in timeline:
         ts = entry["timestamp"]
         date_str = ts.strftime("%Y-%m-%d")
@@ -411,7 +409,7 @@ def _compute_heatmap(timeline: list[dict]) -> dict:
         hour_totals[key] = hour_totals.get(key, 0) + entry["consumption"]
 
     # Now build day-of-week averages from deduplicated hourly totals
-    buckets = {}  # {day_name: {hour: {total, count}}}
+    buckets: dict[str, dict[int, dict[str, float]]] = {}
     for (date_str, hour), consumption in hour_totals.items():
         day_name = datetime.strptime(date_str, "%Y-%m-%d").strftime("%A")
         if day_name not in buckets:

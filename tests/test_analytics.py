@@ -190,9 +190,9 @@ class TestSplitOtherByWindow:
         assert tou["peak"]["consumption"] == 3.5
         assert tou["off_peak"]["consumption"] == 1.5
         assert tou["other"]["consumption"] == 0.0
-        # Cost is unavailable from hourly data (charge is null) -> always 0.
-        assert tou["peak"]["cost"] == 0.0
-        assert tou["off_peak"]["cost"] == 0.0
+        # A missing charge is unknown, distinct from an explicit zero.
+        assert tou["peak"]["cost"] is None
+        assert tou["off_peak"]["cost"] is None
 
     def test_window_boundaries_are_start_inclusive_end_exclusive(self):
         plan = PlanConfig(plan_type="free_3", peak_start_hour=15, peak_end_hour=21)
@@ -207,10 +207,12 @@ class TestSplitOtherByWindow:
         data = self._make_data([
             (23, 1.0),  # in overnight window -> peak
             (3, 2.0),   # in overnight window -> peak
-            (12, 1.5),  # outside -> off_peak
+            (12, 1.5),  # inside the automatic free window
+            (14, 1.5),  # outside both windows -> off_peak
         ])
         result = process_hourly_data(data, plan)
         tou = result["time_of_use"]
+        assert tou["free"]["consumption"] == 1.5
         assert tou["peak"]["consumption"] == 3.0
         assert tou["off_peak"]["consumption"] == 1.5
 

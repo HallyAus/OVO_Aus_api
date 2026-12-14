@@ -33,8 +33,16 @@
   "options": {
     "step": {
       "init": {
-        "title": "Cập nhật Cài đặt Gói Điện",
-        "description": "Thay đổi gói điện và biểu giá. Thay đổi có hiệu lực ngay lập tức và cập nhật tất cả tính toán chi phí.\n\n**Mẹo:** Nếu bạn đã đổi gói với OVO, hãy cập nhật lựa chọn tại đây để đảm bảo theo dõi chi phí và tính toán tiết kiệm chính xác.\n\n**Gói Free 3:** OVO API báo cáo mức sử dụng cao điểm/thấp điểm dưới dạng \"Other\". Đặt giờ bắt đầu/kết thúc cao điểm bên dưới để tách mức sử dụng này thành cao điểm và thấp điểm. Để cả hai cùng một giá trị để tắt.",
+        "title": "Cài đặt OVO Energy",
+        "description": "OVO tự động nhận diện gói điện, giá và ngày bắt đầu kỳ hóa đơn. Tắt cài đặt nâng cao sẽ xóa các tùy chỉnh thủ công.",
+        "data": {
+          "consolidate_devices": "Nhóm các thực thể vào một thiết bị tài khoản",
+          "manual_override": "Cài đặt nâng cao về gói điện, kỳ hóa đơn và giá"
+        }
+      },
+      "manual_rates": {
+        "title": "Gói điện, kỳ hóa đơn và giá",
+        "description": "Khi lưu, gói điện và ngày bắt đầu kỳ hóa đơn sẽ được cố định. Chọn giờ bắt đầu và kết thúc khác nhau để áp dụng giá cao điểm và thấp điểm. Ưu tiên khung giờ miễn phí và sạc xe điện.\n\nChỉ các mức giá đã sửa (AUD/kWh) mới thay thế giá OVO cho đến khi đặt lại. Giá điện hiện tại bao gồm các thay đổi. Thông tin gói điện hiển thị giá hợp đồng OVO. Đặt lại giá sẽ bỏ qua các chỉnh sửa giá và giữ nguyên các cài đặt khác.",
         "data": {
           "plan_type": "Gói Điện",
           "peak_rate": "Giá Cao điểm ($/kWh)",
@@ -44,7 +52,8 @@
           "flat_rate": "Giá Đồng nhất ($/kWh)",
           "billing_cycle_day": "Ngày Bắt đầu Chu kỳ Thanh toán (1-31)",
           "peak_start_hour": "Giờ Bắt đầu Cao điểm (0-23)",
-          "peak_end_hour": "Giờ Kết thúc Cao điểm (0-23)"
+          "peak_end_hour": "Giờ Kết thúc Cao điểm (0-23)",
+          "reset_rates": "Đặt lại tất cả các mức giá theo OVO"
         }
       }
     }
