@@ -4,6 +4,8 @@ Volatile project state for coding agents and maintainers. Update this file when 
 
 ## 14 December 2026 Sydney
 
+The HACS and hassfest wrappers live in `ci/actions/`. The weekly Docker updater resolved both images but [GitHub rejected PR creation](https://github.com/HallyAus/OVO_Aus_api/actions/runs/49170054472) under `.github/actions/`. The move keeps both pinned digests and the Monday schedule. Verify the next Docker update on the default branch can open a PR for a changed digest.
+
 Version 4.13.2 includes the billing device and EV discovery changes from #102, read-only vehicle metadata fixes, historical time-of-use breakdowns and explicit price overrides. See [release notes](docs/releases/v4.13.2.md). Version 4.13.1 shipped at 1d8debe. Verify the current release, installed package and loaded integration independently.
 
 [4.13.0](https://github.com/HallyAus/OVO_Aus_api/releases/tag/v4.13.0) shipped at c277ebe with a clean dependency audit. Source 4.13.1 packages the optional dashboard examples alongside the integration. These templates do not write to Lovelace or create helpers automatically.
