@@ -105,7 +105,9 @@ async def test_bill_estimate_uses_export_credit_not_solar_generation_charge():
             }
         }
     )
-    client.get_product_agreements = AsyncMock(return_value={"productAgreements": []})
+    client.get_product_agreements = AsyncMock(
+        return_value={"productAgreements": [{"product": {"standingChargeCentsPerDay": 0}}]}
+    )
     client.get_hourly_data = AsyncMock(return_value={})
     client.get_statements = AsyncMock(return_value={})
     client.get_account_extras = AsyncMock(return_value={})
@@ -337,6 +339,9 @@ async def test_auto_detect_billing_cycle_disabled_preserves_configured_day():
 @pytest.mark.asyncio
 async def test_auto_detect_billing_cycle_rebuilds_bill_estimate_for_new_bounds():
     client = _client_with_hourly_results([_GOOD_HOURLY_DATA])
+    client.get_product_agreements.return_value = {
+        "productAgreements": [{"product": {"standingChargeCentsPerDay": 0}}]
+    }
     client.get_interval_data.return_value = {
         "daily": {
             "export": [

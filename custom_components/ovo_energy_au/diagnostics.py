@@ -10,6 +10,7 @@ from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
 from .const import CONF_ACCOUNT_ID
+from .health import source_health
 from .tariffs import get_current_product
 
 _TO_REDACT = {
@@ -77,8 +78,7 @@ async def async_get_config_entry_diagnostics(
             "payments_available": len(data.get("payments") or []),
             "billing_overview_available": bool(data.get("billing_information")),
             "unbilled_charges_available": bool(data.get("unbilled_charges")),
-            "vehicle_status": data.get("vehicle_status", "not_checked"),
-            "vehicles_available": len(vehicles),
+            **source_health(coordinator),
             "vehicle_telemetry_available": sum(
                 1 for vehicle in vehicles if vehicle.get("telemetry_updated_at")
             ),

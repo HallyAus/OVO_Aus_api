@@ -22,6 +22,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN, PLAN_EV, PLAN_FREE_3, PLAN_FREE_4, PLAN_ONE
+from .health import source_health
 from .sensors.base import (
     AU_TIMEZONE,
     OVOBaseSensor,
@@ -41,6 +42,7 @@ from .tariffs import (
     get_current_product,
     get_product_rates,
     get_schedule_attributes,
+    get_standing_charge_cents,
 )
 from .time_utils import parse_ovo_datetime
 
@@ -125,7 +127,10 @@ def _is_ev_supported(coordinator) -> bool:
     if getattr(coordinator.plan_config, "plan_type", None) == PLAN_EV:
         return True
     data = getattr(coordinator, "data", {}) or {}
-    if data.get("vehicles"):
+    if data.get("vehicles") or (
+        data.get("vehicle_status") in {"missing", "unavailable"}
+        and getattr(coordinator, "known_vehicle_ids", None)
+    ):
         return True
     for period in ("daily", "monthly", "yearly"):
         rate_breakdown = (data.get(period) or {}).get("rate_breakdown") or {}
@@ -188,6 +193,7 @@ async def async_setup_entry(
     sensors.append(OVOLast3DaysSensor(coordinator))
     sensors.append(OVOLatestPaymentSensor(coordinator))
     sensors.append(OVOReferralSensor(coordinator))
+    sensors.append(OVOReferralRecordsSensor(coordinator))
     sensors.append(OVOFlexSensor(coordinator))
 
     # ── HA Energy Dashboard (cumulative month-to-date, total + last_reset) ──
@@ -368,6 +374,11 @@ class OVORateBreakdownSensor(OVOBaseSensor):
         ev_if_other = ev_kwh * other_rate
         free_if_other = free_kwh * other_rate
 
+        # The interval processor already separates export credits. Include
+        # every purchase tariff, even those outside the EV/Free comparison.
+        total_kwh = sum(rate["consumption"] for rate in rate_breakdown.values())
+        total_cost = sum(rate["charge"] for rate in rate_breakdown.values())
+
         result = {
             "source": "ovo_graphql",
             "ev_offpeak_kwh": round(ev_kwh, 3),
@@ -383,8 +394,8 @@ class OVORateBreakdownSensor(OVOBaseSensor):
             "other_unit_rate": round(other_rate, 4) if other_rate > 0 else 0,
             "solar_kwh": round(solar_kwh, 3),
             "solar_credit": round(solar_credit, 2),
-            "total_kwh": round(ev_kwh + free_kwh + other_kwh, 3),
-            "total_cost": round(ev_cost + free_cost + other_cost, 2),
+            "total_kwh": round(total_kwh, 3),
+            "total_cost": round(total_cost, 2),
             "total_savings_vs_other": round(
                 max(0, ev_if_other - ev_cost) + max(0, free_if_other - free_cost), 2
             ),
@@ -444,8 +455,8 @@ class OVOPlanSensor(OVOBaseSensor):
             )
         )
 
-        standing = product.get("standingChargeCentsPerDay", 0)
-        if standing:
+        standing = get_standing_charge_cents(product)
+        if standing is not None:
             attrs["standing_charge_cents_per_day"] = standing
             attrs["standing_charge_aud_per_day"] = round(standing / 100, 2)
 
@@ -525,6 +536,8 @@ class OVOHealthSensor(OVOBaseSensor):
             return "Hourly Data Stale"
         if hourly_status == "unavailable":
             return "Hourly Data Unavailable"
+        if source_health(self.coordinator)["degraded_sources"]:
+            return "Partial Data"
         return "OK"
 
     def _usage_data_delay_days(self) -> int | None:
@@ -542,6 +555,7 @@ class OVOHealthSensor(OVOBaseSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         attrs = {
+            **source_health(self.coordinator),
             "update_interval_minutes": 5,
             "plan_type": self.coordinator.plan_config.plan_type,
             "energy_data_realtime": False,
@@ -965,6 +979,28 @@ class OVOReferralSensor(OVOBaseSensor):
         return {
             "referral_code": ref.get("code"),
             "referrals": ref.get("referral_count"),
+            "data_status": ref.get("data_status", "unknown"),
+        }
+
+
+class OVOReferralRecordsSensor(OVOBaseSensor):
+    """Count all referral records, without implying completed switches."""
+
+    def __init__(self, coordinator):
+        super().__init__(coordinator, "referral_records", "Referral Records", "Referrals")
+        self._attr_icon = "mdi:account-group"
+
+    @property
+    def native_value(self) -> int | None:
+        return ((self.coordinator.data or {}).get("referral") or {}).get("referral_count")
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        ref = (self.coordinator.data or {}).get("referral") or {}
+        return {
+            "status_counts": ref.get("status_counts"),
+            "data_status": ref.get("data_status", "unknown"),
+            "last_successful_update": ref.get("last_successful_update"),
         }
 
 

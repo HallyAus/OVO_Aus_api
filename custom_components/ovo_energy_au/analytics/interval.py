@@ -182,18 +182,13 @@ def _extract_rate_breakdown(period: str, export_entry: dict) -> dict:
             if not rate_type:
                 continue
 
-            charge_obj = _safe_charge(rate_entry)
-            charge_value = charge_obj.get("value", 0) if isinstance(charge_obj, dict) else 0
-
-            pct = float(rate_entry.get("percentOfTotal", 0))
-            pct_display = round(pct, 2) if pct > 1.0 else round(pct * 100, 2)
-
-            rates_breakdown[rate_type] = {
-                "consumption": float(rate_entry.get("consumption", 0)),
-                "charge": abs(float(charge_value)),
-                "percent": pct_display,
-                "available": True,
-            }
+            # Multiple lines can belong to one tariff. The caller calculates
+            # percentages after combining all readings for the period.
+            consumption = float(rate_entry.get("consumption", 0))
+            charge = abs(float(_safe_charge(rate_entry).get("value", 0)))
+            bucket = rates_breakdown.setdefault(rate_type, {"consumption": 0.0, "charge": 0.0})
+            bucket["consumption"] += consumption
+            bucket["charge"] += charge
     except Exception as err:
         _LOGGER.error("Error processing rate breakdown for %s: %s", period, type(err).__name__)
 

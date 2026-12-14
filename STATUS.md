@@ -2,7 +2,11 @@
 
 Volatile project state for coding agents and maintainers. Update this file when release/runtime/CI truth changes. Do not put permanent engineering rules here; those belong in `AGENTS.md`. Historical incidents belong in `LEARNINGS.md`.
 
-Release metadata rechecked: 2026-11-02 Sydney.
+## 14 December 2026 Sydney
+
+GitHub and the household installation both reported 4.12.0 at review time. This branch adds referral aggregates, source health, rate and estimate corrections, and optional local dashboard examples. These changes are not in the 4.12.0 release. Keep the existing release gates. Recheck GitHub before making a new release.
+
+The following November and October release and runner observations are historical.
 
 ## PR #92 review — 2026-11-02 Sydney
 

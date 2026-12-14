@@ -1,0 +1,38 @@
+blueprint:
+  name: OVO free window reminder
+  description: Show a local reminder while the selected free energy window is active. No device controls or external notifications.
+  domain: automation
+  input:
+    window:
+      name: Free Energy Window
+      selector:
+        entity:
+          filter:
+            - domain: binary_sensor
+mode: restart
+triggers:
+  - trigger: state
+    entity_id: !input window
+    to: "on"
+  - trigger: state
+    entity_id: !input window
+    from: "on"
+  - trigger: homeassistant
+    event: start
+variables:
+  window_entity: !input window
+  reminder_id: "{{ 'ovo_free_' ~ this.entity_id.split('.')[1] }}"
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ is_state(window_entity, 'on') }}"
+    then:
+      - action: persistent_notification.create
+        data:
+          notification_id: "{{ reminder_id }}"
+          title: OVO free window
+          message: Your selected free window is open. Check your plan and loads before shifting usage.
+    else:
+      - action: persistent_notification.dismiss
+        data:
+          notification_id: "{{ reminder_id }}"

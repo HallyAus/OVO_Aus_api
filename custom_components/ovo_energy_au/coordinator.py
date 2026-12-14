@@ -13,6 +13,7 @@ from homeassistant.helpers.update_coordinator import (
 )
 from homeassistant.util import dt as dt_util
 
+from .account_extras import payment_rows, referral_snapshot
 from .analytics.billing import current_cycle_bounds
 from .analytics.hourly import process_hourly_data
 from .analytics.insights import compute_insights
@@ -28,9 +29,11 @@ from .models import PlanConfig
 from .tariffs import (
     detect_plan_type,
     get_current_product,
+    get_standing_charge_cents,
     update_plan_config_rates,
 )
 from .time_utils import parse_ovo_datetime
+from .vehicle import OVOVehicleAuthorizationUnavailable, OVOVehicleCommunicationError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -63,7 +66,10 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
         self.consolidate_devices = consolidate_devices
         self.account_device_id: str | None = None
         self._vehicle_warning_active = False
+        self.known_vehicle_ids: set[str] = set()
+        self.vehicle_last_success_time: datetime | None = None
         self._hourly_warning_active = False
+        self._last_good_referral: dict | None = None
         self._last_good_hourly: dict | None = None
         self.hourly_data_status = "unavailable"
         self.hourly_data_stale = False
@@ -87,6 +93,7 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
             )
 
             # 2. Product agreements (plan info)
+            failed_sources: list[str] = []
             try:
                 processed["product_agreements"] = await self.client.get_product_agreements(
                     self.account_id
@@ -107,6 +114,10 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
             except Exception as err:
                 _LOGGER.error("Failed to fetch product agreements: %s", type(err).__name__)
                 processed["product_agreements"] = None
+            if not get_current_product(processed):
+                failed_sources.append("product_agreements")
+            elif get_standing_charge_cents(get_current_product(processed)) is None:
+                failed_sources.append("supply_charge")
 
             # 3. Hourly data - fetch last 8 days to cover all 7-day-ago sensors
             # and handle month boundaries (e.g., yesterday on the 1st).
@@ -217,41 +228,35 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 raise
             except Exception as err:
                 _LOGGER.debug("Failed to fetch statements: %s", type(err).__name__)
+                failed_sources.append("statements")
                 processed["statements"] = []
                 processed["latest_bill"] = {}
 
             # 4d. Payments + refer-a-friend
             try:
                 extras = await self.client.get_account_extras(self.account_id)
-                payments = sorted(
-                    (extras or {}).get("payments") or [],
-                    key=lambda p: p.get("date") or "",
-                    reverse=True,
-                )
-                processed["payments"] = payments
-                processed["latest_payment"] = (
-                    {"amount": payments[0].get("amount"),
-                     "date": payments[0].get("date"),
-                     "type": payments[0].get("type")}
-                    if payments else {}
-                )
-                raf = (extras or {}).get("raf") or {}
-                processed["referral"] = {
-                    "code": raf.get("referralCode"),
-                    "total_earned": raf.get("totalEarned"),
-                    "referral_count": len(raf.get("referrals") or []),
-                }
-                processed["flex"] = {
-                    "onboarded": ((extras or {}).get("flex") or {}).get("hasOnboarded"),
-                }
             except OVOEnergyAUApiClientAuthenticationError:
                 raise
             except Exception as err:
                 _LOGGER.debug("Failed to fetch account extras: %s", type(err).__name__)
-                processed["payments"] = []
-                processed["latest_payment"] = {}
-                processed["referral"] = {}
-                processed["flex"] = {}
+                extras = {}
+            if not isinstance(extras, dict) or extras.get("id", self.account_id) != self.account_id:
+                extras = {}
+            payments = payment_rows(extras.get("payments"))
+            processed["payments_unavailable"] = payments is None
+            processed["payments"] = payments or []
+            processed["latest_payment"] = payments[0] if payments else {}
+            flex = extras.get("flex")
+            processed["flex"] = {"onboarded": flex.get("hasOnboarded")} if isinstance(flex, dict) else {}
+
+            snapshot = referral_snapshot(extras.get("raf"), dt_util.now(AU_TIMEZONE))
+            if snapshot is not None:
+                self._last_good_referral = snapshot
+                processed["referral"] = snapshot
+            elif self._last_good_referral is not None:
+                processed["referral"] = {**self._last_good_referral, "data_status": "stale"}
+            else:
+                processed["referral"] = {"data_status": "unknown"}
 
             # 4e. Account metadata is also the source of the customer ID used
             # for OVO's separate, account-scoped Kaluza vehicle sign-in.
@@ -278,6 +283,7 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 raise
             except Exception as err:
                 _LOGGER.debug("Failed to fetch contact info: %s", type(err).__name__)
+                failed_sources.append("account")
                 processed["account_balance"] = None
                 processed["has_solar"] = None
 
@@ -286,15 +292,37 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
             # separate MyOVO feature flag and is not a reliable EV Control
             # indicator, so vehicle discovery must be probed independently.
             try:
-                processed["vehicles"] = await self.client.get_vehicle_data(
+                vehicles = await self.client.get_vehicle_data(
                     self.account_id, customer_id
                 )
-                processed["vehicle_status"] = (
-                    "available" if processed["vehicles"] else "none_found"
-                )
-                if self._vehicle_warning_active:
-                    _LOGGER.info("Vehicle data access has recovered")
-                    self._vehicle_warning_active = False
+                if not isinstance(vehicles, list) or any(
+                    not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]
+                    for v in vehicles
+                ):
+                    raise OVOVehicleCommunicationError("Invalid vehicle list")
+                found = {v["id"] for v in vehicles}
+                missing = self.known_vehicle_ids - found
+                self.known_vehicle_ids.update(found)
+                processed["vehicles"] = vehicles
+                issues = {
+                    section for v in vehicles
+                    for section in v.get("unavailable_sections", ())
+                    if section in {"charge_plan", "charging_times", "monthly_energy"}
+                }
+                if missing:
+                    issues.add("missing_vehicle")
+                if any(v.get("status") == "Deauthorised" for v in vehicles):
+                    issues.add("vendor_authorization")
+                if issues:
+                    processed["vehicle_status"] = "partial" if vehicles else "missing"
+                    processed["vehicle_issues"] = sorted(issues)
+                else:
+                    processed["vehicle_status"] = "available" if vehicles else "none_found"
+                    if vehicles:
+                        self.vehicle_last_success_time = dt_util.now(AU_TIMEZONE)
+                    if self._vehicle_warning_active:
+                        _LOGGER.info("Vehicle data access has recovered")
+                        self._vehicle_warning_active = False
             except OVOEnergyAUApiClientAuthenticationError:
                 raise
             except Exception as err:
@@ -305,6 +333,12 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                     _LOGGER.debug("Vehicle data remains unavailable: %s", type(err).__name__)
                 processed["vehicles"] = []
                 processed["vehicle_status"] = "unavailable"
+                if isinstance(err, OVOVehicleAuthorizationUnavailable):
+                    processed["vehicle_issues"] = ["authorization"]
+                elif isinstance(err, OVOVehicleCommunicationError | TimeoutError):
+                    processed["vehicle_issues"] = ["communication"]
+                else:
+                    processed["vehicle_issues"] = ["fetch_error"]
 
             # 4g. Direct debit + current unbilled charge summary
             try:
@@ -319,6 +353,7 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 raise
             except Exception as err:
                 _LOGGER.debug("Failed to fetch billing overview: %s", type(err).__name__)
+                failed_sources.append("billing")
                 processed["billing_information"] = {}
                 processed["unbilled_charges"] = {}
 
@@ -334,7 +369,9 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 raise
             except Exception as err:
                 _LOGGER.debug("Failed to fetch usage info: %s", type(err).__name__)
+                failed_sources.append("usage_info")
 
+            processed["failed_sources"] = failed_sources
             return processed
 
         except OVOEnergyAUApiClientAuthenticationError:
@@ -355,11 +392,12 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
     def _apply_bill_estimate(self, processed: dict) -> None:
         """Project the current billing cycle from month-to-date usage."""
         try:
-            # Get standing charge from product agreements
-            standing_daily = 0
-            if product := get_current_product(processed):
-                standing_cents = product.get("standingChargeCentsPerDay", 0) or 0
-                standing_daily = standing_cents / 100  # Convert to AUD
+            # A failed or partial agreement lookup must not make supply look free.
+            standing_cents = get_standing_charge_cents(get_current_product(processed))
+            if standing_cents is None:
+                processed["bill_estimate"] = {}
+                return
+            standing_daily = standing_cents / 100  # Convert to AUD
 
             # Month-to-date bill
             mtd = processed.get("month_to_date", {})

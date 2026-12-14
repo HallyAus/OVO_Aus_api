@@ -82,6 +82,12 @@ def get_current_product(data: dict | None) -> dict[str, Any]:
     return product if isinstance(product, dict) else {}
 
 
+def get_standing_charge_cents(product: dict) -> float | None:
+    """Return a validated daily supply charge, preserving an explicit zero."""
+    cents = _number(product.get("standingChargeCentsPerDay"))
+    return cents if cents is not None and cents >= 0 else None
+
+
 def get_product_rates(data: dict | None) -> dict[str, Any]:
     """Extract the API unit-rate table for tariff calculations."""
     rates = get_current_product(data).get("unitRatesCentsPerKWH") or {}

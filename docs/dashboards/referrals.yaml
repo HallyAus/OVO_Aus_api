@@ -1,0 +1,60 @@
+title: OVO referrals
+views:
+  - title: Referrals
+    path: referrals
+    icon: mdi:account-group
+    cards:
+      - type: entities
+        title: OVO account
+        show_header_toggle: false
+        entities:
+          - entity: sensor.ovo_energy_au_referrals_referral_records
+            name: All referral records
+          - entity: sensor.ovo_energy_au_referrals_referral_earnings
+            name: Lifetime earnings
+      - type: markdown
+        title: Referral status
+        content: |-
+          {% set entity = 'sensor.ovo_energy_au_referrals_referral_records' %}
+          {% set stamp = state_attr(entity, 'last_successful_update') %}
+          {% set counts = state_attr(entity, 'status_counts') %}
+          {% if not has_value(entity) %}
+          **Unavailable.** Waiting for a verified account update.
+          {% elif state_attr(entity, 'data_status') == 'fresh' %}
+          **Latest referral fetch succeeded.**
+          {% else %}
+          **Stale.** Showing the last verified totals.
+          {% endif %}
+
+          {% if stamp %}
+          Last successful update {{ as_local(as_datetime(stamp)).strftime('%d %b %Y, %H:%M %Z') }}
+          {% endif %}
+
+          {% if counts is mapping and counts %}
+          | OVO status | Records |
+          |:---|---:|
+          {% for label, count in counts.items() -%}
+          | {{ label | replace('_', ' ') }} | {{ count }} |
+          {% endfor %}
+          {% elif has_value(entity) and counts is mapping %}
+          No referral records in the last verified response.
+          {% endif %}
+
+          Counts include all statuses. OTHER groups unfamiliar labels.
+      # Remove this card if you do not use referrals_package.yaml.
+      - type: entities
+        title: Change this calendar month
+        show_header_toggle: false
+        entities:
+          - entity: sensor.ovo_referral_record_change
+            name: Net change in records
+          - entity: sensor.ovo_referral_earnings_change
+            name: Net change in earnings
+          - entity: input_boolean.ovo_referral_local_alerts
+            name: Local alerts for increases
+      - type: history-graph
+        title: Referral records
+        hours_to_show: 168
+        entities:
+          - entity: sensor.ovo_energy_au_referrals_referral_records
+            name: All statuses

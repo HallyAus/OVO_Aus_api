@@ -52,6 +52,10 @@ class OVOVehicleCommunicationError(OVOVehicleApiError):
     """A vehicle endpoint could not be reached or decoded."""
 
 
+class OVOVehicleAuthorizationUnavailable(OVOVehicleCommunicationError):
+    """Separate vehicle authorization failed after one recovery attempt."""
+
+
 def _token_cache_expiry(expires_in: Any) -> datetime:
     """Validate the lifetime before caching, with room for proactive refresh."""
     try:
@@ -98,9 +102,12 @@ def decode_firestore_value(value: dict[str, Any] | None) -> Any:
 def decode_firestore_documents(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Decode Firestore documents while retaining IDs only for local matching."""
     documents: list[dict[str, Any]] = []
-    for document in (payload or {}).get("documents") or []:
-        if not isinstance(document, dict):
-            continue
+    rows = (payload or {}).get("documents", [])
+    if not isinstance(rows, list) or (payload and "documents" not in payload):
+        raise OVOVehicleCommunicationError("Invalid vehicle collection")
+    for document in rows:
+        if not isinstance(document, dict) or not isinstance(document.get("fields", {}), dict):
+            raise OVOVehicleCommunicationError("Invalid vehicle document")
         fields = {
             key: decode_firestore_value(value)
             for key, value in (document.get("fields") or {}).items()
@@ -599,16 +606,9 @@ class OVOVehicleApiClient:
             f"{root}/registration", token, optional=True
         )
         vehicles_raw = await self._get_json(f"{root}/vehicles", token, optional=True)
-        month = datetime.now(AU_TIMEZONE).strftime("%Y-%m")
-        energy_raw = await self._get_json(
-            f"{root}/energy_consumption_monthly_kapi/{month}/devices",
-            token,
-            optional=True,
-        )
 
         registrations = decode_firestore_documents(registration_raw)
         vehicles = decode_firestore_documents(vehicles_raw)
-        energy = decode_firestore_documents(energy_raw)
         device_ids = {
             str(item.get("_document_id"))
             for item in vehicles
@@ -619,24 +619,66 @@ class OVOVehicleApiClient:
             if item.get("virtualDeviceId")
         }
 
+        if not device_ids:
+            return []
+
+        # An unavailable schedule must not take battery and range offline.
+        # Only the failed section is marked unavailable. A valid empty plan
+        # (including an optional 404) is distinct from a failed request.
+        issues: dict[str, list[str]] = {
+            _device_hash(account_id, device_id): [] for device_id in device_ids
+        }
+
+        async def read_optional(url: str, section: str, keys: list[str]) -> dict[str, Any]:
+            try:
+                data = await self._get_json(url, token, optional=True)
+                if section == "charge_plan" and data:
+                    intervals = data.get("chargePlan")
+                    if not isinstance(intervals, list) or not all(isinstance(i, dict) for i in intervals):
+                        raise OVOVehicleCommunicationError("Invalid charge plan")
+                return data
+            except OVOVehicleApiError as err:
+                if isinstance(err, OVOVehicleAuthenticationError) and not force:
+                    raise  # Allow the single token refresh before degrading.
+                for key in keys:
+                    issues[key].append(section)
+                return {}
+
+        month = datetime.now(AU_TIMEZONE).strftime("%Y-%m")
+        energy_raw = await read_optional(
+            f"{root}/energy_consumption_monthly_kapi/{month}/devices",
+            "monthly_energy",
+            list(issues),
+        )
+        try:
+            energy = decode_firestore_documents(energy_raw)
+        except (OVOVehicleCommunicationError, AttributeError, TypeError, ValueError):
+            energy = []
+            for failed_sections in issues.values():
+                failed_sections.append("monthly_energy")
         plans: dict[str, dict[str, Any]] = {}
         times: dict[str, dict[str, Any]] = {}
         for device_id in sorted(device_ids):
             device = quote(device_id, safe="")
-            plans[device_id] = await self._get_json(
+            keys = [_device_hash(account_id, device_id)]
+            plans[device_id] = await read_optional(
                 f"{FLEX_API_BASE_URL}/v1/users/{user}/devices/{device}/charge-plan",
-                token,
-                optional=True,
+                "charge_plan",
+                keys,
             )
-            times[device_id] = await self._get_json(
+            times[device_id] = await read_optional(
                 f"{FLEX_API_BASE_URL}/v2/users/{user}/devices/{device}/charging-times",
-                token,
-                optional=True,
+                "charging_times",
+                keys,
             )
 
-        return build_vehicle_data(
+        result = build_vehicle_data(
             account_id, registrations, vehicles, energy, plans, times
         )
+        for vehicle in result:
+            if failed := issues[vehicle["id"]]:
+                vehicle["unavailable_sections"] = failed
+        return result
 
     async def async_get_vehicle_data(
         self, account_id: str, customer_id: str
@@ -646,12 +688,14 @@ class OVOVehicleApiClient:
             return await self._fetch_with_token(account_id, customer_id)
         except OVOVehicleAuthenticationError:
             self._token_cache.pop(account_id, None)
-            self._kaluza_tokens.pop(account_id, None)
+            # A rejected Firebase token does not invalidate the independent
+            # Kaluza refresh grant. Force renewal before falling back to SSO.
             try:
                 return await self._fetch_with_token(
                     account_id, customer_id, force=True
                 )
             except OVOVehicleAuthenticationError:
-                raise OVOVehicleCommunicationError(
+                self._token_cache.pop(account_id, None)
+                raise OVOVehicleAuthorizationUnavailable(
                     "Vehicle data authorization is unavailable"
                 ) from None

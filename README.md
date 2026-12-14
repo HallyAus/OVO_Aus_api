@@ -1,12 +1,11 @@
-## Support this project for free
-
-Support this project for free by using any of these referral codes:
-
-- **Tesla** — You’ll get $350 off the purchase of a Tesla product: https://www.tesla.com/referral/daniel25061
-- **OVO Energy** — www.ovoenergy.com.au/refer/daniel16485
-- **Starlink** — Get $220 when you sign up with my link: https://starlink.com/?referral=RC-2455784-77014-69&app_source=share
-
 # OVO Energy Australia for Home Assistant
+
+**Considering OVO?** [Compare your bill using your own rates](https://ovoreferralcode.com/electricity-calculator) or [see how I track free hours, solar and EV charging](https://ovoreferralcode.com/home-assistant). No OVO login needed.
+
+> **[Get an OVO quote with my referral link →](https://www.ovoenergy.com.au/refer/daniel16485)**
+> Eligible new customers can get **$120** on the EV Plan or EV Plan +100%, or **$60** on other eligible market plans. Bill credits arrive monthly over 12 months. Start the quote through the link and check for **DANIEL16485** before submitting. I may receive the same credit, which helps me maintain this project. [OVO terms](https://www.ovoenergy.com.au/terms/refer-a-friend/) · [Check your referral](https://ovoreferralcode.com/how-to-confirm)
+
+**Already with OVO?** [Install the integration](#-quick-start) · [Share the guide with someone comparing plans](https://ovoreferralcode.com/home-assistant) · [Track your own referrals](docs/dashboards/referrals.md)
 
 <div align="center">
 
@@ -31,7 +30,7 @@ Support this project for free by using any of these referral codes:
 Track delayed meter usage, solar generation, grid imports and exports, bills,
 tariffs, plan savings, and connected vehicles from Home Assistant.
 
-**105 account entities · 19 optional vehicle entities · 169 automated tests**
+**Account, tariff and billing sensors · Optional read-only vehicle data**
 
 [Features](#features) · [Quick Start](#quick-start) · [Sensors](#sensors) · [Dashboards](#dashboard-examples) · [Contributing](#contributing)
 
@@ -43,9 +42,19 @@ tariffs, plan savings, and connected vehicles from Home Assistant.
 
 ---
 
-## Upgrading to 4.10.0
+## What you can use today
 
-This reliability update preserves existing entity keys and unique IDs. Energy Dashboard reset dates now follow the month of the published OVO readings, including when the previous month's data arrives late. Missing hourly readings remain unknown rather than appearing as zero consumption. Update through HACS and restart Home Assistant.
+The [4.12.0 release](https://github.com/HallyAus/OVO_Aus_api/releases/tag/v4.12.0) supports billing-cycle detection from statements, optional manual plan settings and EV sensors for eligible accounts. A saved manual billing day takes precedence. Use the HACS release listing to check what is installed.
+
+- [Local comparison card](docs/dashboards/cost-comparison/README.md) lets you select energy sensors without OVO credentials. Enter the same period for all meters and replace the illustrative prices.
+- [Free window reminder blueprint](blueprints/automation/ovo_free_window_reminder.yaml) shows a local notification only. It never switches a device.
+- [Referral dashboard and optional monthly helpers](docs/dashboards/referrals.md) require the new **Referral Records** sensor, absent from 4.12.0. Counts include all reported statuses. Use the status breakdown to distinguish records from completed switches.
+
+### Changes after 4.12.0
+
+Integration Health now lists affected sources when only part of a refresh fails. Check vehicle status and last success separately if the account works but the vehicle is unavailable. A failed optional schedule request leaves available battery and range data intact. An intentionally removed vehicle may remain flagged as missing until its obsolete registry entry is removed and the integration is reloaded.
+
+Rate breakdown totals include all grid import bands. A missing daily supply charge leaves the bill estimate unknown. Genuine zero charges are supported. Last verified referral data stays visible with a stale label during a partial outage until a successful update or reload.
 
 OVO readings are delayed: the Energy Dashboard records changes when this integration receives them. It does not backdate readings to their original consumption hours.
 
@@ -391,6 +400,11 @@ See [`CHANGELOG.md`](CHANGELOG.md) for version history and [`CLAUDE.md`](CLAUDE.
 ---
 
 ## 💬 Support
+
+If you are looking at other services, these optional referral links also help fund the project. I may receive a benefit if you use them.
+
+- [Tesla referral](https://www.tesla.com/referral/daniel25061)
+- [Starlink referral](https://starlink.com/?referral=RC-2455784-77014-69&app_source=share)
 
 - **Issues:** [GitHub Issues](https://github.com/HallyAus/OVO_Aus_api/issues)
 
