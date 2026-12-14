@@ -18,8 +18,8 @@ def test_runtime_loads_the_patched_pillow_version():
 
 def test_backport_identity_preserves_home_assistant_version_comparisons():
     """A package build label must not break HA's calendar-version comparisons."""
-    assert version("homeassistant") == "2026.10.4+ovo.pillow13.1"
-    assert ha_const.SECURITY_BACKPORT == "ovo.pillow13.1"
+    assert version("homeassistant") == "2026.10.4+ovo.pillow13.json1"
+    assert ha_const.SECURITY_BACKPORT == "ovo.pillow13.json1"
     assert ha_const.__version__ == "2026.10.4"
     runtime = AwesomeVersion(ha_const.__version__)
     assert runtime.strategy == AwesomeVersionStrategy.CALVER

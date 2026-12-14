@@ -3,7 +3,7 @@
 **Considering OVO?** [Compare your bill using your own rates](https://ovoreferralcode.com/electricity-calculator) or [see how I track free hours, solar and EV charging](https://ovoreferralcode.com/home-assistant). No OVO login needed.
 
 > **[Get an OVO quote with my referral link →](https://www.ovoenergy.com.au/refer/daniel16485)**
-> Eligible new customers can get **$120** on the EV Plan or EV Plan +100%, or **$60** on other eligible market plans. Bill credits arrive monthly over 12 months. Start the quote through the link and check for **DANIEL16485** before submitting. I may receive the same credit, which helps me maintain this project. [OVO terms](https://www.ovoenergy.com.au/terms/refer-a-friend/) · [Check your referral](https://ovoreferralcode.com/how-to-confirm)
+> Eligible new customers can get **$120** on the EV Plan or EV Plan +100%, or **$60** on other eligible market plans. Bill credits arrive monthly over 12 months. Start the quote through the link and check for **DANIEL16485** before submitting. I may receive the same credit, which helps me maintain this project. [OVO terms](https://www.ovoenergy.com.au/terms/refer-a-friend) · [Check your referral](https://ovoreferralcode.com/how-to-confirm)
 
 **Already with OVO?** [Install the integration](#-quick-start) · [Share the guide with someone comparing plans](https://ovoreferralcode.com/home-assistant) · [Track your own referrals](docs/dashboards/referrals.md)
 
@@ -42,19 +42,19 @@ tariffs, plan savings, and connected vehicles from Home Assistant.
 
 ---
 
-## What you can use today
+## What’s new in 4.13.0
 
-The [4.12.0 release](https://github.com/HallyAus/OVO_Aus_api/releases/tag/v4.12.0) supports billing-cycle detection from statements, optional manual plan settings and EV sensors for eligible accounts. A saved manual billing day takes precedence. Use the HACS release listing to check what is installed.
+Check your installed version in HACS. The [4.13.0 release notes](docs/releases/v4.13.0.md) cover the new sensors and fixes. These optional examples are installed separately.
 
 - [Local comparison card](docs/dashboards/cost-comparison/README.md) lets you select energy sensors without OVO credentials. Enter the same period for all meters and replace the illustrative prices.
 - [Free window reminder blueprint](blueprints/automation/ovo_free_window_reminder.yaml) shows a local notification only. It never switches a device.
-- [Referral dashboard and optional monthly helpers](docs/dashboards/referrals.md) require the new **Referral Records** sensor, absent from 4.12.0. Counts include all reported statuses. Use the status breakdown to distinguish records from completed switches.
+- [Referral dashboard and optional monthly helpers](docs/dashboards/referrals.md) require the **Referral Records** sensor added in 4.13.0. Counts include all reported statuses. Use the status breakdown to distinguish records from completed switches.
 
-### Changes after 4.12.0
+### Vehicle updates, billing and data quality
 
 Integration Health now lists affected sources when only part of a refresh fails. Check vehicle status and last success separately if the account works but the vehicle is unavailable. A failed optional schedule request leaves available battery and range data intact. An intentionally removed vehicle may remain flagged as missing until its obsolete registry entry is removed and the integration is reloaded.
 
-Rate breakdown totals include all grid import bands. A missing daily supply charge leaves the bill estimate unknown. Genuine zero charges are supported. Last verified referral data stays visible with a stale label during a partial outage until a successful update or reload.
+A saved manual billing day still takes precedence over statement dates. Rate breakdown totals include all grid import bands. A missing daily supply charge leaves the bill estimate unknown. Genuine zero charges are supported. Last verified referral data stays visible with a stale label during a partial outage until a successful update or reload.
 
 OVO readings are delayed: the Energy Dashboard records changes when this integration receives them. It does not backdate readings to their original consumption hours.
 

@@ -14,6 +14,7 @@ import pytest
 from scripts import audit_ha_security_runtime as audit
 
 build = audit.build
+JSON_RUNTIME = {**build.json_backport.PINS, **build.json_backport.VERSIONS}
 
 
 def _inventory():
@@ -21,6 +22,7 @@ def _inventory():
         {"name": "homeassistant", "version": build.LOCAL_VERSION},
         {"name": "Pillow", "version": build.PILLOW_VERSION},
         {"name": "PyJWT", "version": "2.15.1"},
+        *({"name": k, "version": v} for k, v in JSON_RUNTIME.items()),
     ]
 
 
@@ -30,11 +32,14 @@ def _report(inventory):
 
 
 @pytest.fixture
-def provenance(tmp_path):
+def provenance(tmp_path, monkeypatch):
+    # This minimal fixture exercises HA wheel integrity in isolation.
+    monkeypatch.setattr(build.json_backport, "verified_payload", lambda directory: {})
     wheel = tmp_path / f"homeassistant-{build.LOCAL_VERSION}-py3-none-any.whl"
     metadata = (
         "Metadata-Version: 2.4\nName: homeassistant\n"
         f"Version: {build.LOCAL_VERSION}\nRequires-Dist: Pillow=={build.PILLOW_VERSION}\n"
+        "Requires-Dist: meteorjson==3.13.0\nRequires-Dist: meteorjson-orjson==0.1.0\n"
     )
     constants = (
         "MAJOR_VERSION: int = 2026\nMINOR_VERSION: int = 10\nPATCH_VERSION: str = '4'\n"
@@ -48,6 +53,8 @@ def provenance(tmp_path):
         archive.writestr(f"homeassistant-{build.LOCAL_VERSION}.dist-info/RECORD", "rewritten on installation\n")
     data = {
         "schema_version": 1,
+        "json_backport_commit": build.json_backport.UPSTREAM_COMMIT,
+        "json_dependency_versions": build.json_backport.VERSIONS,
         "purpose": "OVO CI security runtime; not an official Home Assistant release",
         "upstream_repository": "https://github.com/home-assistant/core",
         "base_version": build.BASE_VERSION,
@@ -104,6 +111,8 @@ def test_provenance_binds_exact_backport_and_every_wheel_file(provenance):
     ("build_backend_advisory", "unreviewed-advisory"),
     ("build_backend_fix_commit", "0" * 40),
     ("pin_files", []),
+    ("json_backport_commit", "unreviewed"),
+    ("json_dependency_versions", {}),
 ])
 def test_provenance_rejects_changed_origin_or_identity(provenance, field, value):
     path, data, _ = provenance
@@ -229,7 +238,7 @@ def test_both_actual_local_and_public_base_audits_are_required(tmp_path, monkeyp
     else:
         summary = audit.audit_runtime(sys.executable, sys.executable, tmp_path / "provenance.json", output_dir)
         assert summary["status"] == "passed"
-    assert calls == [("osv", installed), ("pypi", {"homeassistant": build.BASE_VERSION})]
+    assert calls == [("osv", installed), ("pypi", {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES})]
     summary = json.loads((output_dir / "summary.json").read_text())
     assert summary["status"] == ("failed" if upstream_vulnerable else "passed")
 
@@ -250,6 +259,10 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
     pillow = purelib / f"pillow-{build.PILLOW_VERSION}.dist-info"
     pillow.mkdir()
     (pillow / "METADATA").write_text(f"Name: Pillow\nVersion: {build.PILLOW_VERSION}\n")
+    for package, version in JSON_RUNTIME.items():
+        info = purelib / f"{package.replace('-', '_')}-{version}.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(f"Name: {package}\nVersion: {version}\n")
     marker = tmp_path / "unsafe-import-executed"
     if tamper:
         (purelib / "homeassistant/__init__.py").write_text(f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
@@ -258,5 +271,29 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
         assert not marker.exists()
     else:
         runtime, inventory = audit.collect_runtime(str(python), manifest)
-        assert inventory == {"homeassistant": build.LOCAL_VERSION, "pillow": build.PILLOW_VERSION}
+        assert inventory == {"homeassistant": build.LOCAL_VERSION, "pillow": build.PILLOW_VERSION, **JSON_RUNTIME}
         assert runtime["verified_wheel_files"] == len(manifest)
+
+
+def test_json_runtime_rejects_vulnerable_package_even_with_bridge():
+    with pytest.raises(audit.AuditError, match="JSON runtime"):
+        audit.dependency_inventory([*_inventory(), {"name": "orjson", "version": "3.11.9"}])
+
+
+@pytest.mark.parametrize("missing", JSON_RUNTIME)
+def test_json_backport_requires_all_packages(missing):
+    with pytest.raises(audit.AuditError, match="JSON runtime"):
+        audit.dependency_inventory([row for row in _inventory() if row["name"] != missing])
+
+
+@pytest.mark.parametrize("name", build.json_backport.BASES)
+def test_json_wheel_rejects_wrong_input_and_output(name, tmp_path, monkeypatch):
+    backport = build.json_backport
+    with pytest.raises(ValueError, match="upstream wheel digest"):
+        backport.patched_files(name, b"unexpected wheel")
+    monkeypatch.setattr(backport, "VERSIONS", {name: backport.VERSIONS[name]})
+    wheel = tmp_path / (backport.stem(name, backport.VERSIONS[name]) + "-py3-none-any.whl")
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr("unexpected.py", "pass")
+    with pytest.raises(ValueError, match="backport wheel contents"):
+        backport.verified_payload(tmp_path)
