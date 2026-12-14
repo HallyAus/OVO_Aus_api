@@ -27,8 +27,8 @@ updates:
 
   - package-ecosystem: "docker"
     directories:
-      - "/.github/actions/hacs"
-      - "/.github/actions/hassfest"
+      - "/ci/actions/hacs"
+      - "/ci/actions/hassfest"
     schedule:
       interval: weekly
       day: monday
