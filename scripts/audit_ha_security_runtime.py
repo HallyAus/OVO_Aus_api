@@ -74,6 +74,8 @@ def verified_provenance(path: Path) -> tuple[dict, dict[str, str]]:
     """Bind the audit to the reviewed upstream source, patch, and built wheel."""
     provenance = json.loads(path.read_text())
     expected = {
+        "json_backport_commit": build.json_backport.UPSTREAM_COMMIT,
+        "json_dependency_versions": build.json_backport.VERSIONS,
         "schema_version": 1,
         "purpose": "OVO CI security runtime; not an official Home Assistant release",
         "upstream_repository": "https://github.com/home-assistant/core",
@@ -127,6 +129,7 @@ def verified_provenance(path: Path) -> tuple[dict, dict[str, str]]:
             manifest[name] = hashlib.sha256(archive.read(member)).hexdigest()
     if not manifest:
         raise AuditError("Empty wheel payload")
+    manifest.update(build.json_backport.verified_payload(path.parent))
     return provenance, manifest
 
 
@@ -134,6 +137,7 @@ def dependency_inventory(rows: list[dict]) -> dict[str, str]:
     """Reject ambiguous metadata or unexpected downstream package identities."""
     if not isinstance(rows, list) or not rows:
         raise AuditError("Missing installed-distribution inventory")
+    local_versions = {"homeassistant": build.LOCAL_VERSION, **build.json_backport.VERSIONS}
     result = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -150,13 +154,16 @@ def dependency_inventory(rows: list[dict]) -> dict[str, str]:
         canonical_name = canonicalize_name(name)
         if canonical_name in result:
             raise AuditError("Duplicate installed distribution name")
-        if parsed_version.local and (canonical_name, version) != ("homeassistant", build.LOCAL_VERSION):
+        if parsed_version.local and local_versions.get(canonical_name) != version:
             raise AuditError("Unexpected local distribution; no upstream mapping is permitted")
         result[canonical_name] = version
     if result.get("homeassistant") != build.LOCAL_VERSION:
         raise AuditError("Runtime is not the reviewed, explicitly labeled HA backport")
     if result.get("pillow") != build.PILLOW_VERSION:
         raise AuditError("Runtime Pillow does not match the patched requirement")
+    required = {**build.json_backport.PINS, **build.json_backport.VERSIONS}
+    if "orjson" in result or any(result.get(key) != value for key, value in required.items()):
+        raise AuditError("Unexpected JSON runtime or dependency backport")
     return dict(sorted(result.items()))
 
 
@@ -235,9 +242,8 @@ def audit_runtime(runtime_python: str, auditor_python: str, provenance_path: Pat
         (output_dir / "runtime-inventory.json").write_text(json.dumps(runtime, indent=2) + "\n")
         summary["provenance"] = provenance
         summary["verified_wheel_files"] = len(manifest)
-        # This mapping is fixed to one reviewed artifact. Never strip arbitrary
-        # local suffixes or silently normalize packages into published releases.
-        upstream = {"homeassistant": build.BASE_VERSION}
+        # Audit the exact public bases of all three verified local builds, too.
+        upstream = {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES}
         summary["actual_osv"] = run_service(auditor_python, "osv", installed, output_dir, "actual-osv")
         summary["upstream_pypi"] = run_service(auditor_python, "pypi", upstream, output_dir, "upstream-pypi")
         summary["status"] = "passed"
@@ -263,7 +269,7 @@ def main() -> None:
         )
     except AuditError as error:
         parser.exit(1, f"Security runtime audit failed: {error}\n")
-    print(f"Verified {result['actual_osv']['packages']} actual distributions and the upstream HA base; no known vulnerabilities or skips")
+    print(f"Verified {result['actual_osv']['packages']} actual distributions and all three upstream bases; no known vulnerabilities or skips")
 
 
 if __name__ == "__main__":

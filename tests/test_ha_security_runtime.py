@@ -3,22 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import importlib.util
 import io
 import tarfile
 import tomllib
 import zipfile
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-_spec = importlib.util.spec_from_file_location(
-    "build_ha_security_runtime",
-    Path(__file__).resolve().parents[1] / "scripts/build_ha_security_runtime.py",
-)
-builder = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(builder)
+from scripts import build_ha_security_runtime as builder
 
 
 @pytest.fixture
@@ -28,18 +21,24 @@ def upstream_source(tmp_path):
     for name in builder.PIN_FILES:
         target = source / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text('Pillow==12.3.0\nunchanged-upstream-data\n')
+        target.write_bytes(b"Pillow==12.3.0\nunchanged-upstream-data\norjson==3.11.9\n")
     (source / "pyproject.toml").write_text(
         '[build-system]\nrequires = ["setuptools==84.0.0"]\n'
         'build-backend = "setuptools.build_meta"\n'
         '[project]\nname = "homeassistant"\nversion = "2026.10.4"\n'
-        'dependencies = ["Pillow==12.3.0", "other==1.0"]\n'
+        'dependencies = ["Pillow==12.3.0", "other==1.0",\n'
+        '  # Do not bump orjson until the very aggressive buffer resizing introduced in\n'
+        '  # 3.12.0, which causes memory use to balloon, has been adjusted or a workaround\n'
+        '  # is available.\n'
+        '  "orjson==3.11.9",\n]\n',
+        newline="\n",
     )
     (source / "homeassistant/const.py").write_text(
         'from typing import Final\nMAJOR_VERSION: Final = 2026\n'
         'MINOR_VERSION: Final = 10\nPATCH_VERSION: Final = "4"\n'
         '__short_version__: Final = f"{MAJOR_VERSION}.{MINOR_VERSION}"\n'
-        '__version__: Final = f"{__short_version__}.{PATCH_VERSION}"\n'
+        '__version__: Final = f"{__short_version__}.{PATCH_VERSION}"\n',
+        newline="\n",
     )
     return source
 
@@ -137,7 +136,7 @@ def test_full_backport_changes_only_pins_and_explicit_distribution_identity(upst
     assert f'version = "{builder.LOCAL_VERSION}"'.encode() in expected["pyproject.toml"]
     constants = builder.runtime_constants(expected["homeassistant/const.py"])
     assert constants["PATCH_VERSION"] == "4"
-    assert constants["SECURITY_BACKPORT"] == "ovo.pillow13.1"
+    assert constants["SECURITY_BACKPORT"] == "ovo.pillow13.json1"
     assert (upstream_source / "homeassistant/package_constraints.txt").read_text().startswith("Pillow==12.3.0")
 
 
@@ -147,7 +146,9 @@ def test_build_backend_fix_is_explicit_and_preserves_original_source_expectation
     assert original["build-system"]["requires"] == ["setuptools==84.0.0"]
     assert patched["build-system"]["requires"] == ["setuptools==84.1.0"]
     assert patched["build-system"]["build-backend"] == original["build-system"]["build-backend"]
-    assert patched["project"]["dependencies"] == ["Pillow==13.0.0", "other==1.0"]
+    assert patched["project"]["dependencies"] == [
+        "Pillow==13.0.0", "other==1.0", "meteorjson==3.13.0", "meteorjson-orjson==0.1.0",
+    ]
     assert builder.BUILD_BACKEND_ADVISORY == "GHSA-xmj3-9gf7-h52w"
 
 
@@ -193,6 +194,7 @@ def _wheel(tmp_path, expected, *, metadata_version=None, pillow="13.0.0", altere
         "Metadata-Version: 2.4\nName: homeassistant\n"
         f"Version: {metadata_version or builder.LOCAL_VERSION}\n"
         f"Requires-Dist: Pillow=={pillow}\n"
+        "Requires-Dist: meteorjson==3.13.0\nRequires-Dist: meteorjson-orjson==0.1.0\n"
     )
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(f"homeassistant-{builder.LOCAL_VERSION}.dist-info/METADATA", metadata)

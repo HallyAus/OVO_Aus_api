@@ -27,8 +27,13 @@ from email.parser import BytesParser
 from importlib.metadata import version
 from pathlib import Path, PurePosixPath
 
+if __package__:
+    from . import json_backport
+else:
+    import json_backport
+
 BASE_VERSION = "2026.10.4"
-SECURITY_BACKPORT = "ovo.pillow13.1"
+SECURITY_BACKPORT = "ovo.pillow13.json1"
 LOCAL_VERSION = f"{BASE_VERSION}+{SECURITY_BACKPORT}"
 PILLOW_VERSION = "13.0.0"
 BASE_COMMIT = "357cae5c598dfcd7a0ea7dc5b1facccd4ec6037b"  # pragma: allowlist secret -- public upstream Git commit
@@ -37,7 +42,7 @@ SOURCE_URL = f"https://codeload.github.com/home-assistant/core/tar.gz/{BASE_COMM
 SOURCE_SHA256 = "09023dea97cfe7d37ae70f4cedcbd3c9177da79ad3d5f5dfc469ff425f8d6432"  # pragma: allowlist secret -- public source archive digest
 SOURCE_DATE_EPOCH = "1792872089"
 UPSTREAM_PATCH_SHA256 = "bb995998e00f6ad6b8561dbd5f342a131c42caa04d0ae94fe871beb49555c835"  # pragma: allowlist secret -- checked-in public patch digest
-BACKPORT_PATCH_SHA256 = "2929b83c9bb38cc7a5ef03d09c812f466df38f5769d6bee03f0b30e1e429af9c"  # pragma: allowlist secret -- checked-in public patch digest
+BACKPORT_PATCH_SHA256 = "516ed2c3e9ebce59712be99352cc84b3f415c34a0ecb664c0679340c4d040243"  # pragma: allowlist secret -- checked-in public patch digest
 BUILD_FRONTEND = "build==1.6.1"
 UPSTREAM_BUILD_BACKEND = "setuptools==84.0.0"
 BUILD_BACKEND = "setuptools==84.1.0"
@@ -166,6 +171,20 @@ def expected_backport_contents(source: Path) -> dict[str, bytes]:
         if contents.count(b"Pillow==12.3.0") != 1:
             raise ValueError(f"Unexpected upstream Pillow pin: {name}")
         result[name] = contents.replace(b"Pillow==12.3.0", b"Pillow==13.0.0")
+    for name in ("homeassistant/package_constraints.txt", "requirements.txt", "pyproject.toml"):
+        before = b"orjson==3.11.9\n"
+        after = b"meteorjson==3.13.0\nmeteorjson-orjson==0.1.0\n"
+        if name == "pyproject.toml":
+            before = (
+                b"  # Do not bump orjson until the very aggressive buffer resizing introduced in\n"
+                b"  # 3.12.0, which causes memory use to balloon, has been adjusted or a workaround\n"
+                b"  # is available.\n"
+                b'  "orjson==3.11.9",\n'
+            )
+            after = b'  "meteorjson==3.13.0",\n  "meteorjson-orjson==0.1.0",\n'
+        if result[name].count(before) != 1:
+            raise ValueError(f"Unexpected upstream JSON dependency in {name}")
+        result[name] = result[name].replace(before, after)
     project = tomllib.loads((source / "pyproject.toml").read_text())
     if (project["project"]["name"] != "homeassistant"
             or project["project"]["version"] != BASE_VERSION
@@ -263,6 +282,10 @@ def verify_wheel(wheel: Path, expected: dict[str, bytes]) -> dict:
                   if re.match(r"(?i)^pillow\b", item)]
         if pillow != [f"Pillow=={PILLOW_VERSION}"]:
             raise ValueError("Security wheel metadata Pillow requirement mismatch")
+        json_requirements = [item for item in metadata.get_all("Requires-Dist", [])
+                             if re.match(r"(?i)^(?:orjson|meteorjson)\b", item)]
+        if sorted(json_requirements) != sorted(f"{key}=={value}" for key, value in json_backport.PINS.items()):
+            raise ValueError("Security wheel JSON dependency mismatch")
         for name, contents in expected.items():
             if name.startswith("homeassistant/") and archive.read(name) != contents:
                 raise ValueError(f"Security wheel source mismatch: {name}")
@@ -280,7 +303,7 @@ def verify_wheel(wheel: Path, expected: dict[str, bytes]) -> dict:
 
 
 def build_security_runtime(output_dir: Path) -> Path:
-    """Produce one verified wheel and provenance, refusing existing destinations."""
+    """Produce the verified CI wheels and provenance, refusing existing destinations."""
     if output_dir.exists() or output_dir.is_symlink():
         raise ValueError("Output directory must be a fresh path")
     if sys.version_info < (3, 14, 2):
@@ -313,7 +336,10 @@ def build_security_runtime(output_dir: Path) -> Path:
         if len(built) != 1 or built[0].suffix != ".whl" or built[0].is_symlink():
             raise ValueError("Build must produce exactly one regular wheel")
         artifact = verify_wheel(built[0], expected)
+        json_backport.build_wheels(output_dir, urllib.request.build_opener(_NoRedirect()))
         provenance = {
+            "json_backport_commit": json_backport.UPSTREAM_COMMIT,
+            "json_dependency_versions": json_backport.VERSIONS,
             "schema_version": 1,
             "purpose": "OVO CI security runtime; not an official Home Assistant release",
             "upstream_repository": "https://github.com/home-assistant/core",

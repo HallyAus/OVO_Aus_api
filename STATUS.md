@@ -4,7 +4,9 @@ Volatile project state for coding agents and maintainers. Update this file when 
 
 ## 14 December 2026 Sydney
 
-GitHub and the household installation both reported 4.12.0 at review time. This branch adds referral aggregates, source health, rate and estimate corrections, and optional local dashboard examples. These changes are not in the 4.12.0 release. Keep the existing release gates. Recheck GitHub before making a new release.
+Source version 4.13.0 includes [PR #107](https://github.com/HallyAus/OVO_Aus_api/pull/107) and [release notes](docs/releases/v4.13.0.md) covering referral counts, source health, tariff and bill estimate fixes, and optional local dashboards. GitHub and the household installation both reported 4.12.0 before release preparation. Verify publication in GitHub Releases and installation separately in HACS.
+
+The CI runtime backports [Home Assistant's meteorjson bridge](https://github.com/home-assistant/core/pull/197772). It replaces the orjson requirement in HA and two checked pure Python wheels so the vulnerable native package is absent. The audit checks the installed inventory and all three public bases. The bridge and backports are test-only. Review the fork before its announced maintenance end on 31 May 2027 and retire these backports once compatible official dependencies are available.
 
 The following November and October release and runner observations are historical.
 

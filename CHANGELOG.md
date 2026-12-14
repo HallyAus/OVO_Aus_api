@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.13.0](docs/releases/v4.13.0.md) - 2026-12-14
+
+### Added
+- Referral Records counts all records returned by OVO and groups them by status.
+- Integration Health identifies which data sources failed during a partial refresh.
+- Optional dashboard examples cover referral tracking and plan comparison. A new
+  blueprint displays a local notification when a free electricity window starts.
+
+### Fixed
+- Failed referral updates retain the last verified values and mark them stale.
+- A failed schedule request preserves available vehicle battery and range data.
+- Import breakdowns include all grid import bands. Bill estimates distinguish a
+  missing supply charge from a confirmed zero charge.
+
+## [4.12.0](docs/releases/v4.12.0.md) - 2026-11-05
+
+### Changed
+- Added statement-based billing cycle detection, optional manual tariff settings
+  and EV sensor selection based on plan, usage or connected vehicle.
+
+## [4.11.0](docs/releases/v4.11.0.md) - 2026-11-02
+
 ### Added
 - **Native Energy Dashboard Price Sensors**: Added `sensor.ovo_energy_au_current_electricity_price` (numeric live rate in `AUD/kWh`, `device_class: monetary`, dropping to `$0.00` during free windows) and `sensor.ovo_energy_au_solar_feed_in_tariff` (numeric export rate in `AUD/kWh`) for plug-and-play Home Assistant Energy Dashboard cost and return tracking.
 - **Free Energy Window Binary Sensor**: Added dedicated `binary_sensor` platform exposing `binary_sensor.ovo_energy_au_free_energy_window` (`on` during Free 3 / Free 4 windows, `off` otherwise) with attributes (`free_window`, `hours_remaining`, `next_period`, `next_period_change`) for native smart home automation triggers (EV charging, heat pumps, heavy appliances).
