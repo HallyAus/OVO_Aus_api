@@ -47,7 +47,7 @@ def _next_charge_interval(vehicle: dict[str, Any]) -> dict[str, Any] | None:
         if end is None or end >= now:
             candidates.append(interval)
     charging = [item for item in candidates if item.get("should_charge") is True]
-    return (charging or candidates or [None])[0]
+    return (charging or candidates)[0] if candidates else None
 
 
 VEHICLE_SENSOR_DEFINITIONS = [
@@ -88,6 +88,8 @@ VEHICLE_SENSOR_DEFINITIONS = [
 class OVOVehicleBaseSensor(OVOBaseSensor):
     """Base class that follows one vehicle across coordinator refreshes."""
 
+    _section: str | None = None
+
     def __init__(self, coordinator, vehicle: dict[str, Any], key: str, name: str) -> None:
         super().__init__(coordinator, f"vehicle_{vehicle['id']}_{key}", name, "Vehicle")
         self._vehicle_id = vehicle["id"]
@@ -107,9 +109,11 @@ class OVOVehicleBaseSensor(OVOBaseSensor):
 
     @property
     def available(self) -> bool:
+        vehicle = self.vehicle
         return (
             getattr(self.coordinator, "last_update_success", True)
-            and self.vehicle is not None
+            and vehicle is not None
+            and self._section not in vehicle.get("unavailable_sections", ())
         )
 
     @property
@@ -135,6 +139,7 @@ class OVOVehicleMetricSensor(OVOVehicleBaseSensor):
         key, name, path, unit, device_class, state_class, icon = definition
         super().__init__(coordinator, vehicle, key, name)
         self._path = path
+        self._section = path.split(".", 1)[0]
         self._attr_native_unit_of_measurement = unit
         self._attr_device_class = device_class
         self._attr_state_class = state_class
@@ -212,6 +217,8 @@ class OVOVehiclePreferencesSensor(OVOVehicleBaseSensor):
 class OVOVehicleScheduleSensor(OVOVehicleBaseSensor):
     """Charging mode, demand-period flag, and tariff timing categories."""
 
+    _section = "charging_times"
+
     def __init__(self, coordinator, vehicle: dict[str, Any]) -> None:
         super().__init__(coordinator, vehicle, "schedule", "Charging Schedule")
         self._attr_icon = "mdi:calendar-clock"
@@ -229,12 +236,16 @@ class OVOVehicleScheduleSensor(OVOVehicleBaseSensor):
 class OVOVehicleChargePlanSensor(OVOVehicleBaseSensor):
     """Current/future charge-plan decision with every returned interval."""
 
+    _section = "charge_plan"
+
     def __init__(self, coordinator, vehicle: dict[str, Any]) -> None:
         super().__init__(coordinator, vehicle, "charge_plan", "Charge Plan")
         self._attr_icon = "mdi:timeline-clock"
 
     @property
-    def native_value(self) -> str:
+    def native_value(self) -> str | None:
+        if not self.available:
+            return None
         vehicle = self.vehicle or {}
         interval = _next_charge_interval(vehicle)
         if not interval:

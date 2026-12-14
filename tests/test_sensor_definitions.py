@@ -639,8 +639,9 @@ async def test_setup_does_not_register_rotating_day_or_hourly_day_entities():
         and key.endswith("d_ago")
         for key in keys
     )
-    # 18 rate sensors + 4 counterfactuals + 11 specialized + 3 energy dashboard
-    expected = len(ENERGY_SENSORS) + len(ANALYTICS_SENSORS) + 18 + 4 + 11 + 3
+    assert {"referral_earnings", "referral_records"} <= keys
+    # 18 rate sensors + 4 counterfactuals + 12 specialized + 3 energy dashboard
+    expected = len(ENERGY_SENSORS) + len(ANALYTICS_SENSORS) + 18 + 4 + 12 + 3
     assert len(entities) == expected
 
 

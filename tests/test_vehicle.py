@@ -20,6 +20,8 @@ from custom_components.ovo_energy_au.sensors.vehicle import (
 )
 from custom_components.ovo_energy_au.vehicle import (
     OVOVehicleApiClient,
+    OVOVehicleAuthenticationError,
+    OVOVehicleAuthorizationUnavailable,
     OVOVehicleCommunicationError,
     build_vehicle_data,
     decode_firestore_documents,
@@ -217,6 +219,49 @@ async def test_vehicle_client_uses_sso_only_after_kaluza_refresh_rejection():
     ]
     assert grants == ["refresh_token", "authorization_code"]
     assert len([call for call in session.calls if "/authorize?" in call[1]]) == 1
+
+
+@pytest.mark.asyncio
+async def test_rejected_firebase_token_uses_refresh_grant_only_once():
+    session = _FakeSession()
+    client = OVOVehicleApiClient(session, AsyncMock())
+    client._kaluza_tokens["account"] = (
+        "current", "usable-refresh", datetime.now(UTC) + timedelta(minutes=10)
+    )
+    client._get_json = AsyncMock(side_effect=OVOVehicleAuthenticationError())
+    with pytest.raises(OVOVehicleAuthorizationUnavailable):
+        await client.async_get_vehicle_data("account", "customer")
+    assert client._get_json.await_count == 2
+    assert [call[3]["json"]["grant_type"] for call in session.calls] == ["refresh_token"]
+    assert client._kaluza_tokens["account"][1] == "rotated-refresh-token"
+    assert "account" not in client._token_cache
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_data", [OVOVehicleCommunicationError(), {"error": "invalid"}])
+async def test_optional_failures_leave_battery_online_and_do_not_report_idle(bad_data):
+    client = OVOVehicleApiClient(_FakeSession(), AsyncMock())
+    client._get_flex_token = AsyncMock(return_value=("token", "user"))
+    client._get_json = AsyncMock(side_effect=[
+        {},
+        {"documents": [{"name": "vehicles/one", "fields": {
+            "latestTelemetry": {"mapValue": {"fields": {"batterySocPercent": {"integerValue": "52"}}}}
+        }}]},
+        bad_data,
+        bad_data,
+        OVOVehicleCommunicationError(),
+    ])
+    vehicles = await client.async_get_vehicle_data("account", "customer")
+    coord = MagicMock(data={"vehicles": vehicles}, last_update_success=True)
+    sensors = create_vehicle_sensors(coord, vehicles[0])
+    assert sensors[0].available and sensors[0].native_value == 52
+    assert {s._section for s in sensors if not s.available} == {
+        "charge_plan", "charging_times", "monthly_energy"
+    }
+    plan = next(s for s in sensors if isinstance(s, OVOVehicleChargePlanSensor))
+    assert plan.native_value is None
+    vehicles[0].pop("unavailable_sections")
+    assert plan.available and plan.native_value == "Idle"
 
 
 async def _call_vehicle_endpoint(client, operation):

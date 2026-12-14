@@ -132,13 +132,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             # Extract plan name and rates
             plan_name = product.get("displayName", "")
             unit_rates = product.get("unitRatesCentsPerKWH", {})
-            standing_charge = product.get("standingChargeCentsPerDay", 0)
-
-            _LOGGER.debug(
-                "Found plan: %s, standing charge: %.2f cents/day",
-                plan_name,
-                standing_charge
-            )
+            _LOGGER.debug("Found plan: %s", plan_name)
 
             # Map every known current/legacy product name, including Basic
             # variants such as "The Basic Free 4 Plan".

@@ -1,0 +1,52 @@
+# Optional Home Assistant package. Check entity IDs before installing.
+# See referrals.md. Only aggregate numbers are used, no referral codes.
+utility_meter:
+  ovo_referral_record_change:
+    source: sensor.ovo_energy_au_referrals_referral_records
+    unique_id: ovo_referral_record_change
+    cycle: monthly
+    net_consumption: true
+    periodically_resetting: false
+    delta_values: false
+  ovo_referral_earnings_change:
+    source: sensor.ovo_energy_au_referrals_referral_earnings
+    unique_id: ovo_referral_earnings_change
+    cycle: monthly
+    net_consumption: true
+    periodically_resetting: false
+    delta_values: false
+
+input_boolean:
+  ovo_referral_local_alerts:
+    name: OVO referral alerts in Home Assistant
+    icon: mdi:bell-outline
+
+automation:
+  - id: ovo_referral_records_increased
+    alias: OVO referral records increased
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.ovo_energy_au_referrals_referral_records
+        to: null
+    conditions:
+      - condition: state
+        entity_id: input_boolean.ovo_referral_local_alerts
+        state: "on"
+      - condition: template
+        value_template: >-
+          {{ trigger.from_state is not none and trigger.to_state is not none
+             and is_number(trigger.from_state.state)
+             and is_number(trigger.to_state.state)
+             and trigger.to_state.attributes.get('data_status') == 'fresh'
+             and trigger.from_state.attributes.get('data_status') in ['fresh', 'stale']
+             and (trigger.to_state.state | int) > (trigger.from_state.state | int) }}
+    actions:
+      - action: persistent_notification.create
+        data:
+          notification_id: ovo_referral_record_change
+          title: OVO referral records increased
+          message: >-
+            OVO now reports {{ trigger.to_state.state }} referral records,
+            up from {{ trigger.from_state.state }}. Check the status breakdown
+            before counting completed switches.

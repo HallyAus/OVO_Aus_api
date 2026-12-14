@@ -97,6 +97,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         auto_detect_billing_cycle=CONF_BILLING_CYCLE_DAY not in entry.options,
         consolidate_devices=bool(entry.options.get(CONF_CONSOLIDATE_DEVICES, False)),
     )
+    # Only the existing opaque vehicle hashes for this account are needed.
+    # A transient empty discovery after restart must not erase that context.
+    prefix = f"{account_id}_vehicle_"
+    for entity in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id):
+        uid = entity.unique_id or ""
+        if uid.startswith(prefix) and uid.endswith("_status"):
+            coordinator.known_vehicle_ids.add(uid[len(prefix):-len("_status")])
     await coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = coordinator
