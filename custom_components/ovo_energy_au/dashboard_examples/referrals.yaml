@@ -1,0 +1,95 @@
+# Use the two referral entities from one account. See referrals.md for optional helpers.
+title: OVO referrals
+views:
+  - title: Referrals
+    path: referrals
+    icon: mdi:account-group
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Referral activity
+            icon: mdi:account-multiple-check-outline
+          - type: tile
+            entity: sensor.ovo_energy_au_referrals_referral_records
+            name: All records
+            icon: mdi:account-group-outline
+            color: teal
+          - type: tile
+            entity: sensor.ovo_energy_au_referrals_referral_earnings
+            name: Lifetime credits
+            icon: mdi:cash-multiple
+            color: green
+          - type: markdown
+            content: |-
+              {% set entity = 'sensor.ovo_energy_au_referrals_referral_records' %}
+              {% set stamp = as_datetime(state_attr(entity, 'last_successful_update'), none) %}
+              {% set counts = state_attr(entity, 'status_counts') %}
+              {% set status = state_attr(entity, 'data_status') %}
+              {% if not has_value(entity) %}
+              **Waiting for referral data.** Check the account connection and entity ID.
+              {% elif status == 'fresh' %}
+              **Latest refresh succeeded**{% if stamp %} · {{ as_local(stamp).strftime('%d %b, %H:%M %Z') }}{% endif %}
+
+              {% elif status == 'stale' %}
+              **Refresh failed.** Showing the last verified figures{% if stamp %} from {{ as_local(stamp).strftime('%d %b, %H:%M %Z') }}{% endif %}.
+              {% else %}
+              **Awaiting a verified refresh.**
+              {% endif %}
+              {% if has_value(entity) and counts is mapping and counts %}
+
+              | OVO status | Records |
+              |:---|---:|
+              {% for label, count in counts | dictsort -%}
+              | {{ label | replace('_', ' ') | title }} | {{ count }} |
+              {% endfor %}
+              {% elif has_value(entity) and counts is mapping and states(entity) | int(-1) == 0 %}
+
+              No records in the last verified response.
+              {% endif %}
+
+              Records include pending switches. Credits reflect earnings reported by OVO.
+          # Remove this conditional card if you do not install the optional package.
+          - type: conditional
+            conditions:
+              - condition: state
+                entity: sensor.ovo_referral_record_change
+                state_not: unknown
+              - condition: state
+                entity: sensor.ovo_referral_record_change
+                state_not: unavailable
+            card:
+              type: entities
+              title: This month
+              show_header_toggle: false
+              entities:
+                - entity: sensor.ovo_referral_record_change
+                  name: Net change in records
+                - entity: sensor.ovo_referral_earnings_change
+                  name: Net change in earnings
+                - entity: input_boolean.ovo_referral_local_alerts
+                  name: Local alerts for increases
+      - type: grid
+        cards:
+          - type: heading
+            heading: Last seven days
+            icon: mdi:chart-timeline-variant
+          - type: history-graph
+            title: Referral records
+            hours_to_show: 168
+            entities:
+              - entity: sensor.ovo_energy_au_referrals_referral_records
+                name: All statuses
+          - type: history-graph
+            title: Lifetime earnings
+            hours_to_show: 168
+            entities:
+              - entity: sensor.ovo_energy_au_referrals_referral_earnings
+                name: Credits (AUD)
+          - type: markdown
+            content: |-
+              **Reading the charts**
+
+              A new record can appear before a credit. A change in status may leave the record total unchanged. Check the status table before counting completed switches.

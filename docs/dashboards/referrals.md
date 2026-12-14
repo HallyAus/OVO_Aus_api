@@ -12,7 +12,7 @@ from the signed-in account. No additional polling or tracking service is needed.
    entity IDs in the files with your actual IDs, especially if you grouped
    devices or renamed entities.
 2. To add monthly changes and optional alerts, follow the package steps below.
-   Otherwise remove the marked monthly card from [referrals.yaml](referrals.yaml).
+   Otherwise remove the marked conditional card from [referrals.yaml](referrals.yaml).
 3. Create a new empty dashboard in **Settings > Dashboards**. Enable admin-only
    access if you want to limit visibility. In that dashboard, choose **Edit
    dashboard > Raw configuration editor**, paste the dashboard YAML and save.

@@ -1,0 +1,150 @@
+# Paste into a new, empty Home Assistant dashboard. Built-in cards only.
+# Replace sample entity IDs in both cards and templates, including quoted IDs.
+# See docs/guides/DASHBOARD_GUIDE.md for setup and optional sensors.
+title: OVO Hourly
+views:
+  - title: Hourly
+    path: hourly
+    icon: mdi:clock-outline
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Yesterday · Sydney time
+            icon: mdi:calendar-clock
+          - type: markdown
+            content: |-
+              {% set health = 'sensor.ovo_energy_au_integration_health' %}
+              {% set status = state_attr(health, 'hourly_data_status') %}
+              {% if not has_value(health) %}
+              **Waiting for Integration Health.** Check your entity IDs.
+              {% elif status == 'stale' %}
+              **Stale data.** The last successful readings may be out of date.
+              {% elif status == 'fresh' %}
+              **Hourly refresh succeeded.** Meter readings usually arrive the next day.
+              {% else %}
+              **Hourly readings unavailable.** Check Integration Health.
+              {% endif %}
+              {% set stamp = as_datetime(state_attr(health, 'hourly_last_successful_update'), none) %}
+              {% if has_value(health) and stamp %}
+
+              Last successful fetch · {{ as_local(stamp).strftime('%d %b, %H:%M %Z') }}
+              {% endif %}
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_hourly_graph_data_yesterday_grid_hourly
+                name: Imports
+              - entity: sensor.ovo_energy_au_hourly_graph_data_yesterday_solar_hourly
+                name: Solar
+              - entity: sensor.ovo_energy_au_hourly_graph_data_yesterday_export_hourly
+                name: Exports
+      - type: grid
+        cards:
+          - type: heading
+            heading: Last seven days
+            icon: mdi:calendar-week
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_hourly_data_hourly_grid_total_last_7_days
+                name: Grid imports
+              - entity: sensor.ovo_energy_au_hourly_data_hourly_solar_total_last_7_days
+                name: Solar
+              - entity: sensor.ovo_energy_au_hourly_data_hourly_return_to_grid_total_last_7_days
+                name: Exports
+              - entity: sensor.ovo_energy_au_hourly_data_hourly_data_entries
+                name: Readings
+          - type: heading
+            heading: Combined grid and solar
+            icon: mdi:chart-bell-curve
+          - type: tile
+            entity: sensor.ovo_energy_au_peak_usage_peak_4_hour_consumption
+            name: Peak four-hour total
+            color: amber
+            grid_options:
+              columns: 12
+              rows: 1
+          - type: tile
+            entity: sensor.ovo_energy_au_usage_patterns_hourly_usage_heatmap
+            name: Weekdays with readings
+            color: indigo
+            grid_options:
+              columns: 12
+              rows: 1
+          - type: markdown
+            content: |-
+              Open the weekdays tile for hourly averages by weekday. These patterns combine grid and solar readings and exclude exports.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Import profile
+            icon: mdi:chart-bar
+          - type: markdown
+            content: |-
+              {% set meter = 'sensor.ovo_energy_au_hourly_graph_data_yesterday_grid_hourly' %}
+              {% set rows = state_attr(meter, 'hourly_values') %}
+              {% set valid = namespace(points=[]) %}
+              {% if has_value(meter) and rows is sequence and rows is not string %}
+              {% for point in rows if point is mapping and point.time is string and point.value is number %}
+              {% set stamp = as_datetime(point.time, none) %}
+              {% if stamp and point.value >= 0 %}
+              {% set valid.points = valid.points + [(stamp.timestamp(), stamp, point.value)] %}
+              {% endif %}
+              {% endfor %}
+              {% endif %}
+              {% if valid.points %}
+              {% set largest = valid.points | max(attribute=2) %}
+              **Highest import** · {{ largest[2] }} kWh at {{ largest[1].strftime('%H:%M %z') }} on {{ largest[1].strftime('%d %b') }}
+
+              {% for epoch, stamp, value in valid.points | sort(attribute=0) -%}
+              {% set width = (value * 12 / largest[2]) | round | int if largest[2] > 0 else 0 -%}
+              `{{ stamp.strftime('%H:%M') }} {{ '█' * width }}{{ '·' * (12-width) }}` {{ value }} kWh{{ '  ' }}
+              {% endfor %}
+              {% else %}
+              Waiting for **Yesterday Grid Hourly**. Enable it under the Hourly Graph Data device, then check the next refresh.
+              {% endif %}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Interval detail
+            icon: mdi:table-clock
+          - type: markdown
+            content: |-
+              {% set grid = 'sensor.ovo_energy_au_hourly_graph_data_yesterday_grid_hourly' %}
+              {% set solar = 'sensor.ovo_energy_au_hourly_graph_data_yesterday_solar_hourly' %}
+              {% set export = 'sensor.ovo_energy_au_hourly_graph_data_yesterday_export_hourly' %}
+              {% set data = namespace(points=[], times=[]) %}
+              {% for meter in [grid, solar, export] %}
+              {% set rows = state_attr(meter, 'hourly_values') %}
+              {% if has_value(meter) and rows is sequence and rows is not string %}
+              {% for row in rows if row is mapping and row.time is string and row.value is number %}
+              {% set stamp = as_datetime(row.time, none) %}
+              {% if stamp %}
+              {% set epoch = stamp.timestamp() %}
+              {% set data.points = data.points + [(epoch, meter, row.value)] %}
+              {% set data.times = data.times + [(epoch, stamp)] %}
+              {% endif %}
+              {% endfor %}
+              {% endif %}
+              {% endfor %}
+              {% macro energy(epoch, meter) -%}
+              {% set values = data.points | selectattr('0', 'eq', epoch) | selectattr('1', 'eq', meter) | map(attribute=2) | list -%}
+              {{ values | sum | round(3) if values else 'N/A' }}
+              {%- endmacro %}
+              {% if data.times %}
+              {% set times = data.times | sort(attribute=0) | unique(attribute=0) | list %}
+              **{{ times[0][1].strftime('%d %b %Y') }}** · kWh by start time
+
+              | Time (UTC offset) | Grid | Solar | Export |
+              | :--- | ---: | ---: | ---: |
+              {% for epoch, stamp in times -%}
+              | {{ stamp.strftime('%H:%M %z') }} | {{ energy(epoch, grid) }} | {{ energy(epoch, solar) }} | {{ energy(epoch, export) }} |
+              {% endfor %}
+
+              N/A means no reading. Offsets distinguish repeated hours.
+              {% else %}
+              No intervals available. Enable the three Yesterday Hourly sensors and check the entity IDs.
+              {% endif %}

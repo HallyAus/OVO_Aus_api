@@ -1,458 +1,493 @@
-# OVO Energy Australia - Comprehensive Dashboard
-#
-# Required custom cards (install via HACS):
-#   - mushroom: https://github.com/piitaya/lovelace-mushroom
-#   - apexcharts-card: https://github.com/RomRider/apexcharts-card
-#
-# HOW TO FIND YOUR ENTITY IDs:
-#   1. Go to Settings > Devices & Services > OVO Energy AU
-#   2. Click on any device to see its entities and their IDs
-#   3. Entity IDs follow: sensor.ovo_energy_au_[device]_[name]
-#   4. If entities show "unavailable", verify IDs match your instance
-#
-# To install:
-#   1. Go to Settings > Dashboards > Add Dashboard
-#   2. Choose "New dashboard from scratch"
-#   3. Click 3 dots > Edit Dashboard > Raw configuration editor
-#   4. Paste this YAML
-
-title: OVO Energy
+# Paste into a new, empty Home Assistant dashboard. Built-in cards only.
+# Replace sample entity IDs in both cards and templates, including quoted IDs.
+# See docs/guides/DASHBOARD_GUIDE.md for setup and optional sensors.
+title: OVO Insights
 views:
-  # ================================================================
-  # VIEW 1: OVERVIEW
-  # ================================================================
   - title: Overview
     path: overview
-    icon: mdi:view-dashboard
-    cards:
-      # ── This Month kWh ──
-      - type: horizontal-stack
+    icon: mdi:view-dashboard-outline
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Solar
-            secondary: "{{ states('sensor.ovo_energy_au_this_month_solar_consumption') }} kWh"
-            icon: mdi:solar-power
-            icon_color: amber
-            entity: sensor.ovo_energy_au_this_month_solar_consumption
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Grid
-            secondary: "{{ states('sensor.ovo_energy_au_this_month_grid_consumption') }} kWh"
-            icon: mdi:transmission-tower
-            icon_color: red
-            entity: sensor.ovo_energy_au_this_month_grid_consumption
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Exported
-            secondary: "{{ states('sensor.ovo_energy_au_this_month_return_to_grid') }} kWh"
-            icon: mdi:transmission-tower-export
-            icon_color: blue
-            entity: sensor.ovo_energy_au_this_month_return_to_grid
-            layout: vertical
+          - type: heading
+            heading: Current tariff
+            icon: mdi:clock-time-four-outline
+          - type: tile
+            entity: sensor.ovo_energy_au_current_tariff_period
+            name: Period
+            color: indigo
+            grid_options:
+              columns: 12
+              rows: 1
+          - type: tile
+            entity: sensor.ovo_energy_au_current_electricity_price
+            name: Import
+            color: blue
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.ovo_energy_au_solar_feed_in_tariff
+            name: Feed-in
+            color: teal
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: markdown
+            content: |-
+              {% set tariff = 'sensor.ovo_energy_au_current_tariff_period' %}
+              {% set change = state_attr(tariff, 'next_period_change') %}
+              {% set period = state_attr(tariff, 'next_period') %}
+              {% if not has_value(tariff) %}
+              Waiting for the current tariff. Check your plan before shifting usage.
+              {% elif change and period %}
+              **Next at {{ change }}** · {{ period }} (local time)
+              {% else %}
+              No tariff change scheduled in the next 24 hours.
+              {% endif %}
+              {% if is_state('binary_sensor.ovo_energy_au_free_energy_window', 'on') %}
 
-      # ── This Month Cost ──
-      - type: horizontal-stack
+              **Free window open.** Daily supply charges still apply.
+              {% endif %}
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_plan_information
+                name: Plan
+              - entity: binary_sensor.ovo_energy_au_free_energy_window
+                name: Free window
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Solar Credit
-            secondary: "${{ states('sensor.ovo_energy_au_this_month_solar_feed_in_credit') }}"
-            icon: mdi:cash-plus
-            icon_color: green
-            entity: sensor.ovo_energy_au_this_month_solar_feed_in_credit
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Grid Cost
-            secondary: "${{ states('sensor.ovo_energy_au_this_month_grid_charge') }}"
-            icon: mdi:currency-usd
-            icon_color: red
-            entity: sensor.ovo_energy_au_this_month_grid_charge
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Export Credit
-            secondary: "${{ states('sensor.ovo_energy_au_this_month_return_to_grid_charge') }}"
-            icon: mdi:cash-refund
-            icon_color: teal
-            entity: sensor.ovo_energy_au_this_month_return_to_grid_charge
-            layout: vertical
+          - type: heading
+            heading: Meter updates
+            icon: mdi:calendar-check
+          - type: markdown
+            content: |-
+              {% set health = 'sensor.ovo_energy_au_integration_health' %}
+              {% set latest = state_attr(health, 'newest_daily_date') %}
+              {% set issues = state_attr(health, 'degraded_sources') %}
+              {% if has_value(health) %}
+              **Latest meter day** {{ latest or 'Pending' }} · {{ states(health) }}
 
-      # ── Self-Sufficiency ──
-      - type: gauge
-        entity: sensor.ovo_energy_au_solar_insights_self_sufficiency_score
-        name: Solar Self-Sufficiency
-        min: 0
-        max: 100
-        needle: true
-        severity:
-          green: 60
-          yellow: 30
-          red: 0
-
-      # ── OVO Savings ──
-      - type: horizontal-stack
+              {% if issues is sequence and issues is not string and issues %}
+              **Check** {{ issues | join(', ') | replace('_', ' ') }}.
+              {% endif %}
+              {% else %}
+              **Waiting for OVO.** Check the Integration Health entity.
+              {% endif %}
+              Meter totals normally arrive the following day.
+          - type: tile
+            entity: sensor.ovo_energy_au_integration_health
+            name: Integration health
+            color: cyan
+            grid_options:
+              columns: 12
+              rows: 1
+          - type: heading
+            heading: Recent imports
+            icon: mdi:transmission-tower-import
+          - type: markdown
+            content: |-
+              {% set recent = 'sensor.ovo_energy_au_last_3_days_grid_consumption_last_3_days' %}
+              {% set days = state_attr(recent, 'days') %}
+              {% if has_value(recent) and days is sequence and days is not string and days %}
+              | Date | Grid (kWh) | Export (kWh) |
+              | :--- | ---: | ---: |
+              {% for day in days if day is mapping and day.date is defined -%}
+              | {{ day.date }} | {{ day.grid_consumption | round(2) if day.grid_consumption is number else 'N/A' }} | {{ day.return_to_grid | round(2) if day.return_to_grid is number else 'N/A' }} |
+              {% endfor %}
+              {% else %}
+              Waiting for daily readings.
+              {% endif %}
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Plan Savings
-            secondary: "${{ states('sensor.ovo_energy_au_ovo_savings_plan_savings') }}"
-            icon: mdi:piggy-bank-outline
-            icon_color: green
-            entity: sensor.ovo_energy_au_ovo_savings_plan_savings
-            layout: vertical
-
-      # ── Account Balance & Projection ──
-      - type: horizontal-stack
-        cards:
-          - type: custom:mushroom-template-card
-            primary: Account Balance
-            secondary: "${{ states('sensor.ovo_energy_au_account_account_balance') }}"
-            icon: mdi:cash
-            icon_color: teal
-            entity: sensor.ovo_energy_au_account_account_balance
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Projected Bill
-            secondary: "${{ states('sensor.ovo_energy_au_bill_estimate_projected_monthly_bill') }}"
+          - type: heading
+            heading: Billing cycle
             icon: mdi:receipt-text-clock
-            icon_color: purple
+          - type: tile
+            entity: sensor.ovo_energy_au_bill_estimate_bill_so_far_this_month
+            name: So far
+            color: blue
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
             entity: sensor.ovo_energy_au_bill_estimate_projected_monthly_bill
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Daily Avg Net Cost
-            secondary: "${{ states('sensor.ovo_energy_au_bill_estimate_daily_average_net_cost') }}"
-            icon: mdi:calendar-today
-            icon_color: orange
-            entity: sensor.ovo_energy_au_bill_estimate_daily_average_net_cost
-            layout: vertical
-
-  # ================================================================
-  # VIEW 2: DAILY DETAILS
-  # ================================================================
-  - title: Daily
+            name: Forecast
+            color: purple
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_bill_estimate_estimated_remaining_this_month
+                name: Estimated remaining
+              - entity: sensor.ovo_energy_au_bill_estimate_daily_average_net_cost
+                name: Daily average
+              - entity: sensor.ovo_energy_au_billing_current_bill_progress
+                name: Cycle progress
+              - entity: sensor.ovo_energy_au_bills_latest_bill
+                name: Last bill
+              - entity: sensor.ovo_energy_au_account_account_balance
+                name: Balance
+          - type: markdown
+            content: |-
+              The forecast includes supply charges. If it is unknown, check for missing rates or meter data.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Compare billing cycles
+            icon: mdi:calendar-sync
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_billing_month_to_date_grid_consumption
+                name: Current imports
+              - entity: sensor.ovo_energy_au_last_billing_month_grid_consumption
+                name: Previous imports
+              - entity: sensor.ovo_energy_au_billing_month_to_date_grid_charge
+                name: Current grid cost
+              - entity: sensor.ovo_energy_au_last_billing_month_grid_charge
+                name: Previous grid cost
+          - type: markdown
+            content: |-
+              The current cycle is incomplete. Its start follows your billing day, which can differ from the monthly totals reported by OVO.
+          - type: heading
+            heading: Unbilled amounts
+            icon: mdi:receipt-text-outline
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_billing_unbilled_electricity_charge
+                name: Electricity
+              - entity: sensor.ovo_energy_au_billing_unbilled_solar_credit
+                name: Solar credit
+  - title: Energy
     path: daily
-    icon: mdi:calendar-today
-    cards:
-      # ── Yesterday kWh ──
-      - type: custom:mushroom-title-card
-        title: Yesterday
-        subtitle: Daily usage summary
-      - type: horizontal-stack
+    icon: mdi:home-lightning-bolt-outline
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Solar
-            secondary: "{{ states('sensor.ovo_energy_au_yesterday_solar_consumption') }} kWh"
-            icon: mdi:solar-power
-            icon_color: amber
-            entity: sensor.ovo_energy_au_yesterday_solar_consumption
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Grid
-            secondary: "{{ states('sensor.ovo_energy_au_yesterday_grid_consumption') }} kWh"
-            icon: mdi:transmission-tower
-            icon_color: red
+          - type: heading
+            heading: Latest daily totals
+            icon: mdi:calendar-today
+          - type: tile
             entity: sensor.ovo_energy_au_yesterday_grid_consumption
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Exported
-            secondary: "{{ states('sensor.ovo_energy_au_yesterday_return_to_grid') }} kWh"
-            icon: mdi:transmission-tower-export
-            icon_color: blue
+            name: Import
+            color: blue
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
             entity: sensor.ovo_energy_au_yesterday_return_to_grid
-            layout: vertical
-
-      # ── Yesterday Charges ──
-      - type: horizontal-stack
+            name: Export
+            color: teal
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_yesterday_solar_consumption
+                name: Solar
+              - entity: sensor.ovo_energy_au_yesterday_grid_charge
+                name: Import cost
+              - entity: sensor.ovo_energy_au_yesterday_return_to_grid_charge
+                name: Export credit
+              - entity: sensor.ovo_energy_au_yesterday_solar_feed_in_credit
+                name: Solar credit
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Solar Credit
-            secondary: "${{ states('sensor.ovo_energy_au_yesterday_solar_feed_in_credit') }}"
-            icon: mdi:cash-plus
-            icon_color: green
-            entity: sensor.ovo_energy_au_yesterday_solar_feed_in_credit
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Grid Cost
-            secondary: "${{ states('sensor.ovo_energy_au_yesterday_grid_charge') }}"
-            icon: mdi:currency-usd
-            icon_color: red
-            entity: sensor.ovo_energy_au_yesterday_grid_charge
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Export Credit
-            secondary: "${{ states('sensor.ovo_energy_au_yesterday_return_to_grid_charge') }}"
-            icon: mdi:cash-refund
-            icon_color: teal
-            entity: sensor.ovo_energy_au_yesterday_return_to_grid_charge
-            layout: vertical
-
-      # ── Week-over-Week ──
-      - type: custom:mushroom-title-card
-        title: Week-over-Week
-        subtitle: This week vs last week
-      - type: horizontal-stack
+          - type: heading
+            heading: OVO monthly totals
+            icon: mdi:calendar-month
+          - type: tile
+            entity: sensor.ovo_energy_au_this_month_grid_consumption
+            name: Import
+            color: blue
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: tile
+            entity: sensor.ovo_energy_au_this_month_return_to_grid
+            name: Export
+            color: teal
+            grid_options:
+              columns: 6
+              rows: 1
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_this_month_solar_consumption
+                name: Solar
+              - entity: sensor.ovo_energy_au_this_month_grid_charge
+                name: Import cost
+              - entity: sensor.ovo_energy_au_this_month_return_to_grid_charge
+                name: Export credit
+              - entity: sensor.ovo_energy_au_this_month_solar_feed_in_credit
+                name: Solar credit
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Solar
-            secondary: >
-              This: {{ states('sensor.ovo_energy_au_week_comparison_solar_consumption_this_week') }} kWh
-
-              Change: {{ states('sensor.ovo_energy_au_week_comparison_solar_change') }}%
-            icon: mdi:solar-power
-            icon_color: amber
-            entity: sensor.ovo_energy_au_week_comparison_solar_consumption_this_week
-            multiline_secondary: true
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Grid
-            secondary: >
-              This: {{ states('sensor.ovo_energy_au_week_comparison_grid_consumption_this_week') }} kWh
-
-              Change: {{ states('sensor.ovo_energy_au_week_comparison_grid_change') }}%
-            icon: mdi:transmission-tower
-            icon_color: red
-            entity: sensor.ovo_energy_au_week_comparison_grid_consumption_this_week
-            multiline_secondary: true
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Cost
-            secondary: >
-              This: ${{ states('sensor.ovo_energy_au_week_comparison_cost_this_week') }}
-
-              Change: {{ states('sensor.ovo_energy_au_week_comparison_cost_change') }}%
-            icon: mdi:currency-usd
-            icon_color: deep-orange
-            entity: sensor.ovo_energy_au_week_comparison_cost_this_week
-            multiline_secondary: true
-            layout: vertical
-
-      # ── Weekday vs Weekend ──
-      - type: custom:mushroom-title-card
-        title: Weekday vs Weekend
-        subtitle: Average daily patterns
-      - type: horizontal-stack
+          - type: heading
+            heading: Seven days vs previous seven
+            icon: mdi:compare-horizontal
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_week_comparison_grid_consumption_this_week
+                name: Grid imports
+              - entity: sensor.ovo_energy_au_week_comparison_grid_change
+                name: Grid change
+              - entity: sensor.ovo_energy_au_week_comparison_solar_consumption_this_week
+                name: Solar
+              - entity: sensor.ovo_energy_au_week_comparison_solar_change
+                name: Solar change
+              - entity: sensor.ovo_energy_au_week_comparison_net_usage_cost_this_week
+                name: Net usage cost
+              - entity: sensor.ovo_energy_au_week_comparison_net_usage_cost_change
+                name: Cost change
+          - type: markdown
+            content: |-
+              Requires 14 days of readings. Net usage cost deducts export credits and excludes supply charges.
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Weekday Avg
-            secondary: >
-              Usage: {{ states('sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_consumption_weekday') }} kWh
-
-              Cost: ${{ states('sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_cost_weekday') }}
-            icon: mdi:calendar-week
-            icon_color: indigo
-            entity: sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_consumption_weekday
-            multiline_secondary: true
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Weekend Avg
-            secondary: >
-              Usage: {{ states('sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_consumption_weekend') }} kWh
-
-              Cost: ${{ states('sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_cost_weekend') }}
+          - type: heading
+            heading: Typical day
             icon: mdi:calendar-weekend
-            icon_color: pink
-            entity: sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_consumption_weekend
-            multiline_secondary: true
-            layout: vertical
-
-  # ================================================================
-  # VIEW 3: RATE BREAKDOWN
-  # ================================================================
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_consumption_weekday
+                name: Weekday use
+              - entity: sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_consumption_weekend
+                name: Weekend use
+              - entity: sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_net_usage_cost_weekday
+                name: Weekday net cost
+              - entity: sensor.ovo_energy_au_weekday_vs_weekend_avg_daily_net_usage_cost_weekend
+                name: Weekend net cost
+          - type: heading
+            heading: Highest use
+            icon: mdi:chart-box-outline
+          - type: tile
+            entity: sensor.ovo_energy_au_usage_rankings_high_usage_days_tracker
+            name: Highest day
+            color: amber
+            grid_options:
+              columns: 12
+              rows: 1
+          - type: markdown
+            content: |-
+              {% set sensor = 'sensor.ovo_energy_au_usage_rankings_high_usage_days_tracker' %}
+              {% set days = state_attr(sensor, 'rankings') %}
+              {% if has_value(sensor) and days is sequence and days is not string and days %}
+              | Date | kWh | Net AUD |
+              | :--- | ---: | ---: |
+              {% for day in days if day is mapping and day.date is defined -%}
+              | {{ day.date }} | {{ day.total_consumption if day.total_consumption is number else 'N/A' }} | {{ day.net_usage_cost if day.net_usage_cost is number else 'N/A' }} |
+              {% endfor %}
+              {% else %}
+              Waiting for usage rankings.
+              {% endif %}
   - title: Rates
     path: rates
-    icon: mdi:chart-bar
-    cards:
-      # ── Yesterday Rate Breakdown ──
-      - type: entities
-        title: Yesterday - Rate Breakdown
-        entities:
-          - entity: sensor.ovo_energy_au_rate_breakdown_yesterday_ev_off_peak_consumption
-            name: EV Off-Peak Usage
-            icon: mdi:ev-station
-          - entity: sensor.ovo_energy_au_rate_breakdown_yesterday_ev_off_peak_cost
-            name: EV Off-Peak Cost
-            icon: mdi:currency-usd
-          - entity: sensor.ovo_energy_au_rate_breakdown_yesterday_free_period_consumption
-            name: Free Period Usage
-            icon: mdi:gift
-          - entity: sensor.ovo_energy_au_rate_breakdown_yesterday_free_period_savings
-            name: Free Period Savings
-            icon: mdi:piggy-bank
-          - entity: sensor.ovo_energy_au_rate_breakdown_yesterday_other_rates_consumption
-            name: Other Rates Usage
-            icon: mdi:chart-bar
-          - entity: sensor.ovo_energy_au_rate_breakdown_yesterday_other_rates_cost
-            name: Other Rates Cost
-            icon: mdi:currency-usd
+    icon: mdi:chart-donut
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: Latest daily rates
+            icon: mdi:chart-donut
+          - type: tile
+            entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_yesterday
+            name: All import bands
+            color: blue
+            grid_options:
+              columns: 12
+              rows: 1
+          - type: markdown
+            content: |-
+              {% set rates = 'sensor.ovo_energy_au_rate_breakdown_rate_breakdown_yesterday' %}
+              {% macro amount(key, places=2) -%}
+              {% set n = state_attr(rates, key) -%}
+              {{ n | round(places) if n is number else 'N/A' }}
+              {%- endmacro %}
+              {% if has_value(rates) and state_attr(rates, 'total_kwh') is number %}
+              | Band | kWh | AUD |
+              | :--- | ---: | ---: |
+              | Free | {{ amount('free_kwh', 3) }} | {{ amount('free_cost') }} |
+              | EV off-peak | {{ amount('ev_offpeak_kwh', 3) }} | {{ amount('ev_offpeak_cost') }} |
+              | Other | {{ amount('other_kwh', 3) }} | {{ amount('other_cost') }} |
+              | **All bands** | **{{ amount('total_kwh', 3) }}** | **{{ amount('total_cost') }}** |
 
-      # ── This Month Rate Breakdown ──
-      - type: entities
-        title: This Month - Rate Breakdown
-        entities:
-          - entity: sensor.ovo_energy_au_rate_breakdown_this_month_ev_off_peak_consumption
-            name: EV Off-Peak Usage
-            icon: mdi:ev-station
-          - entity: sensor.ovo_energy_au_rate_breakdown_this_month_ev_off_peak_cost
-            name: EV Off-Peak Cost
-            icon: mdi:currency-usd
-          - entity: sensor.ovo_energy_au_rate_breakdown_this_month_free_period_consumption
-            name: Free Period Usage
-            icon: mdi:gift
-          - entity: sensor.ovo_energy_au_rate_breakdown_this_month_free_period_savings
-            name: Free Period Savings
-            icon: mdi:piggy-bank
-          - entity: sensor.ovo_energy_au_rate_breakdown_this_month_other_rates_consumption
-            name: Other Rates Usage
-            icon: mdi:chart-bar
-          - entity: sensor.ovo_energy_au_rate_breakdown_this_month_other_rates_cost
-            name: Other Rates Cost
-            icon: mdi:currency-usd
+              {% set other = state_attr(rates, 'other_unit_rate') %}
+              {% if other is number and other > 0 and state_attr(rates, 'total_savings_vs_other') is number %}
+              Estimated free and EV savings against Other **AUD {{ amount('total_savings_vs_other') }}**.
+              {% endif %}
+              {% else %}
+              Waiting for a tariff breakdown.
+              {% endif %}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Monthly rates
+            icon: mdi:chart-donut
+          - type: tile
+            entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_this_month
+            name: All import bands
+            color: blue
+            grid_options:
+              columns: 12
+              rows: 1
+          - type: markdown
+            content: |-
+              {% set rates = 'sensor.ovo_energy_au_rate_breakdown_rate_breakdown_this_month' %}
+              {% macro amount(key, places=2) -%}
+              {% set n = state_attr(rates, key) -%}
+              {{ n | round(places) if n is number else 'N/A' }}
+              {%- endmacro %}
+              {% if has_value(rates) and state_attr(rates, 'total_kwh') is number %}
+              | Band | kWh | AUD |
+              | :--- | ---: | ---: |
+              | Free | {{ amount('free_kwh', 3) }} | {{ amount('free_cost') }} |
+              | EV off-peak | {{ amount('ev_offpeak_kwh', 3) }} | {{ amount('ev_offpeak_cost') }} |
+              | Other | {{ amount('other_kwh', 3) }} | {{ amount('other_cost') }} |
+              | **All bands** | **{{ amount('total_kwh', 3) }}** | **{{ amount('total_cost') }}** |
 
-      # ── Counterfactual Breakdown (attributes on rate_breakdown sensor) ──
-      - type: custom:mushroom-title-card
-        title: Rate Savings Analysis
-        subtitle: What you saved vs paying the "Other" rate for everything
-
-      - type: entities
-        title: Rate Breakdown with Counterfactuals
-        entities:
-          - entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_yesterday
-            name: Yesterday Breakdown
-            icon: mdi:cash-multiple
-          - entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_this_month
-            name: This Month Breakdown
-            icon: mdi:cash-multiple
-          - entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_this_year
-            name: This Year Breakdown
-            icon: mdi:cash-multiple
-          - entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_all_time
-            name: All Time Breakdown
-            icon: mdi:cash-multiple
-
-      # ── Cost per kWh ──
-      - type: entities
-        title: Cost per kWh
-        entities:
-          - entity: sensor.ovo_energy_au_cost_analysis_overall_cost_per_kwh
-            name: Overall $/kWh
-            icon: mdi:currency-usd
-          - entity: sensor.ovo_energy_au_cost_analysis_grid_cost_per_kwh
-            name: Grid $/kWh
-            icon: mdi:transmission-tower
-          - entity: sensor.ovo_energy_au_cost_analysis_solar_cost_per_kwh
-            name: Solar $/kWh
-            icon: mdi:solar-power
-
-  # ================================================================
-  # VIEW 4: HOURLY & SOLAR
-  # ================================================================
-  - title: Hourly & Solar
+              {% set other = state_attr(rates, 'other_unit_rate') %}
+              {% if other is number and other > 0 and state_attr(rates, 'total_savings_vs_other') is number %}
+              Estimated free and EV savings against Other **AUD {{ amount('total_savings_vs_other') }}**.
+              {% endif %}
+              {% else %}
+              Waiting for a tariff breakdown.
+              {% endif %}
+      - type: grid
+        cards:
+          - type: heading
+            heading: Reading the rates
+            icon: mdi:information-outline
+          - type: markdown
+            content: |-
+              OVO can report additional paid bands, so the three rows may add up to less than the total. The EV band includes all off-peak imports billed at that rate. A zero may indicate an unused or unreported band.
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_this_year
+                name: Year to date
+              - entity: sensor.ovo_energy_au_rate_breakdown_rate_breakdown_all_time
+                name: Available history
+      - type: grid
+        cards:
+          - type: heading
+            heading: Tariff history
+            icon: mdi:chart-line
+          - type: history-graph
+            hours_to_show: 24
+            entities:
+              - entity: sensor.ovo_energy_au_current_electricity_price
+                name: Buy
+              - entity: sensor.ovo_energy_au_solar_feed_in_tariff
+                name: Sell
+          - type: markdown
+            content: |-
+              Recorded unit prices in AUD/kWh. Meter readings arrive later, so these prices alone cannot reconstruct your bill.
+  - title: Solar and hourly
     path: hourly
-    icon: mdi:solar-power-variant
-    cards:
-      # ── Yesterday Hourly Solar ──
-      - type: custom:apexcharts-card
-        header:
-          title: Yesterday Solar (Hourly)
-          show: true
-        graph_span: 24h
-        series:
-          - entity: sensor.ovo_energy_au_hourly_graph_data_yesterday_solar_hourly
-            name: Solar kWh
-            type: column
-            color: "#FFA500"
-            data_generator: |
-              const hourly = entity.attributes.hourly_values || [];
-              return hourly.map(h => {
-                return [new Date(h.time).getTime(), h.value];
-              });
-        apex_config:
-          chart:
-            height: 250px
-          xaxis:
-            type: datetime
-            labels:
-              format: HH:mm
-          yaxis:
-            - title:
-                text: kWh
-
-      # ── Yesterday Hourly Grid ──
-      - type: custom:apexcharts-card
-        header:
-          title: Yesterday Grid (Hourly)
-          show: true
-        graph_span: 24h
-        series:
-          - entity: sensor.ovo_energy_au_hourly_graph_data_yesterday_grid_hourly
-            name: Grid kWh
-            type: column
-            color: "#E53935"
-            data_generator: |
-              const hourly = entity.attributes.hourly_values || [];
-              return hourly.map(h => {
-                return [new Date(h.time).getTime(), h.value];
-              });
-        apex_config:
-          chart:
-            height: 250px
-          xaxis:
-            type: datetime
-            labels:
-              format: HH:mm
-          yaxis:
-            - title:
-                text: kWh
-
-      # ── Self-Sufficiency Gauge ──
-      - type: gauge
-        entity: sensor.ovo_energy_au_solar_insights_self_sufficiency_score
-        name: Solar Self-Sufficiency
-        min: 0
-        max: 100
-        needle: true
-        severity:
-          green: 60
-          yellow: 30
-          red: 0
-
-      # ── Solar Export Analysis ──
-      - type: horizontal-stack
+    icon: mdi:solar-power
+    type: sections
+    max_columns: 2
+    sections:
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Export Credit
-            secondary: "${{ states('sensor.ovo_energy_au_solar_export_export_credit_earned') }}"
-            icon: mdi:cash-multiple
-            icon_color: green
-            entity: sensor.ovo_energy_au_solar_export_export_credit_earned
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Export Rate
-            secondary: "${{ states('sensor.ovo_energy_au_solar_export_export_rate_per_kwh') }}/kWh"
-            icon: mdi:cash-check
-            icon_color: teal
-            entity: sensor.ovo_energy_au_solar_export_export_rate_per_kwh
-            layout: vertical
-      - type: horizontal-stack
+          - type: heading
+            heading: Year to date
+            icon: mdi:calendar-range
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_this_year_grid_consumption
+                name: Grid imports
+              - entity: sensor.ovo_energy_au_this_year_solar_consumption
+                name: Solar
+              - entity: sensor.ovo_energy_au_this_year_grid_charge
+                name: Import cost
+              - entity: sensor.ovo_energy_au_ovo_savings_plan_savings
+                name: Plan savings
+          - type: heading
+            heading: Solar share · last seven days
+            icon: mdi:solar-power
+          - type: gauge
+            entity: sensor.ovo_energy_au_solar_insights_self_sufficiency_score
+            name: Self-sufficiency
+            min: 0
+            max: 100
+            needle: true
+            severity:
+              red: 0
+              yellow: 30
+              green: 60
+      - type: grid
         cards:
-          - type: custom:mushroom-template-card
-            primary: Potential Savings
-            secondary: "${{ states('sensor.ovo_energy_au_solar_export_potential_savings_vs_purchase') }}"
-            icon: mdi:piggy-bank
-            icon_color: green
-            entity: sensor.ovo_energy_au_solar_export_potential_savings_vs_purchase
-            layout: vertical
-          - type: custom:mushroom-template-card
-            primary: Opportunity Cost
-            secondary: "${{ states('sensor.ovo_energy_au_solar_export_opportunity_cost') }}"
-            icon: mdi:alert-circle
-            icon_color: orange
-            entity: sensor.ovo_energy_au_solar_export_opportunity_cost
-            layout: vertical
+          - type: heading
+            heading: Last seven days
+            icon: mdi:chart-timeline-variant
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_cost_analysis_net_usage_cost_per_kwh
+                name: Net cost per kWh
+              - entity: sensor.ovo_energy_au_cost_analysis_grid_cost_per_kwh
+                name: Grid cost per kWh
+              - entity: sensor.ovo_energy_au_cost_analysis_export_credit_per_kwh
+                name: Export per kWh
+          - type: heading
+            heading: Value of exports
+            icon: mdi:solar-power
+          - type: entities
+            show_header_toggle: false
+            entities:
+              - entity: sensor.ovo_energy_au_solar_export_export_credit_earned
+                name: Credit earned
+              - entity: sensor.ovo_energy_au_solar_export_export_rate_per_kwh
+                name: Export rate
+              - entity: sensor.ovo_energy_au_solar_export_potential_savings_vs_purchase
+                name: Purchase value
+              - entity: sensor.ovo_energy_au_solar_export_opportunity_cost
+                name: Opportunity cost
+          - type: markdown
+            content: |-
+              Purchase value prices exported energy at the average import rate. Opportunity cost subtracts the credit earned. Actual savings depend on when you can use that energy.
+      - type: grid
+        cards:
+          - type: heading
+            heading: Hourly readings
+            icon: mdi:clock-outline
+          - type: markdown
+            content: |-
+              {% set health = 'sensor.ovo_energy_au_integration_health' %}
+              {% set status = state_attr(health, 'hourly_data_status') %}
+              {% if has_value(health) and status in ['fresh', 'stale'] %}
+              **{{ status | title }}** · Readings in the hourly feed
 
-      # ── High Usage Days ──
-      - type: custom:mushroom-template-card
-        primary: Highest Usage Day
-        secondary: "{{ states('sensor.ovo_energy_au_usage_rankings_high_usage_days_tracker') }} kWh"
-        icon: mdi:medal
-        icon_color: amber
-        entity: sensor.ovo_energy_au_usage_rankings_high_usage_days_tracker
-        tap_action:
-          action: more-info
+              | Source | Records |
+              | :--- | ---: |
+              | Grid | {{ state_attr(health, 'hourly_grid_entries') if state_attr(health, 'hourly_grid_entries') is number else 'N/A' }} |
+              | Solar | {{ state_attr(health, 'hourly_solar_entries') if state_attr(health, 'hourly_solar_entries') is number else 'N/A' }} |
+              {% else %}
+              Waiting for hourly readings.
+              {% endif %}
+
+              Use the separate Hourly template to compare intervals and see the import profile.
+          - type: tile
+            entity: sensor.ovo_energy_au_peak_usage_peak_4_hour_consumption
+            name: Four-hour peak · grid and solar
+            color: amber
+            grid_options:
+              columns: 12
+              rows: 1

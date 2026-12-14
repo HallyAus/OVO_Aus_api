@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.13.1](docs/releases/v4.13.1.md) - 2026-12-14
+
+- Bundled four dashboard templates using built-in Home Assistant cards, with an optional referral helper package.
+- Added separate referral and earnings trends, clear freshness labels and a more readable status breakdown.
+- Updated energy, cost and interval views to distinguish missing readings from real zeros.
+
 ## [4.13.0](docs/releases/v4.13.0.md) - 2026-12-14
 
 ### Added

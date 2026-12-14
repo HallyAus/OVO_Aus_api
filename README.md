@@ -42,6 +42,10 @@ tariffs, plan savings, and connected vehicles from Home Assistant.
 
 ---
 
+## Dashboard templates in 4.13.1
+
+[Choose a dashboard](docs/guides/DASHBOARD_GUIDE.md) for an energy overview, a detailed breakdown, hourly data or referral activity. All four use built-in cards. The update includes the YAML files and leaves your existing dashboards untouched.
+
 ## What’s new in 4.13.0
 
 Check your installed version in HACS. The [4.13.0 release notes](docs/releases/v4.13.0.md) cover the new sensors and fixes. These optional examples are installed separately.
@@ -267,15 +271,14 @@ These values are calculated by OVO's own comparison engine, not estimated locall
 
 ## 📊 Dashboard Examples
 
-Ready-to-use YAML dashboard configurations are included in [`docs/dashboards/`](docs/dashboards/):
+After updating, copy the YAML you want from `config/custom_components/ovo_energy_au/dashboard_examples/` into a **new** dashboard. Keep your edits outside the integration folder so future updates preserve them. [Setup and entity mapping](docs/guides/DASHBOARD_GUIDE.md)
 
-| File | Description |
+| Template | What it shows |
 |------|-------------|
-| `dashboard_simple.yaml` | Built-in cards only -- no custom components needed |
-| `dashboard_example.yaml` | Comprehensive 4-view dashboard (mushroom + apexcharts) |
-| `dashboard_hourly.yaml` | Dedicated hourly charts with solar/grid/export overlays |
-
-Copy any of these into your Lovelace dashboard configuration to get started. They use standard Home Assistant cards and [ApexCharts Card](https://github.com/RomRider/apexcharts-card) for graphs.
+| [Simple](docs/dashboards/dashboard_simple.yaml) | Energy use, rates and charges at a glance |
+| [Detailed](docs/dashboards/dashboard_example.yaml) | Usage, bill estimates and tariff breakdowns |
+| [Hourly](docs/dashboards/dashboard_hourly.yaml) | Meter intervals and usage patterns |
+| [Referrals](docs/dashboards/referrals.md) | Record statuses, credits and seven-day trends, with optional monthly helpers |
 
 ### Quick Example
 
