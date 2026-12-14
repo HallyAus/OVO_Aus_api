@@ -36,6 +36,7 @@ Track solar generation, grid consumption, costs, EV charging, and plan savings i
 ## 📊 Dashboard Templates
 
 Ready-to-use YAML dashboards included in [`docs/dashboards/`](https://github.com/HallyAus/OVO_Aus_api/tree/main/docs/dashboards):
+- [Built-in dashboard templates](https://github.com/HallyAus/OVO_Aus_api/blob/main/docs/guides/DASHBOARD_GUIDE.md) ship in the dashboard_examples folder from 4.13.1.
 - [Referral records and earnings](https://github.com/HallyAus/OVO_Aus_api/blob/main/docs/dashboards/referrals.md) with status counts and optional monthly changes in 4.13.0 or later
 - Simple (built-in cards only)
 - Comprehensive (mushroom + apexcharts)

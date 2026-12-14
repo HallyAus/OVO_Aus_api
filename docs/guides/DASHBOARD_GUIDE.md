@@ -1,209 +1,49 @@
-# OVO Energy Australia Dashboard Guide
+# OVO dashboards for Home Assistant
 
-This integration provides comprehensive energy monitoring with daily breakdown data for graphing monthly charges similar to the OVO Energy dashboard.
+Start with **Simple** if you want current prices and a bill forecast. All four dashboards use [built-in sections](https://www.home-assistant.io/dashboards/sections/) that stack on phones. No extra frontend cards, scripts or themes are required.
 
-## Available Sensors
+| Template | What you can check | Before you start |
+| --- | --- | --- |
+| [Simple](../dashboards/dashboard_simple.yaml) | Next tariff change, free window, bill forecast, monthly totals and weekly changes | Check the latest meter date before comparing days. |
+| [Detailed](../dashboards/dashboard_example.yaml) | Four views covering account health, billing cycles, recent energy use, rate breakdowns, solar and hourly coverage | Keep account balances private. Price history uses Recorder. |
+| [Hourly](../dashboards/dashboard_hourly.yaml) | Yesterday's imports, solar and exports by interval, with a grid usage chart and seven-day totals | Enable the optional sensors below. |
+| [Referrals](../dashboards/referrals.yaml) | Status counts, earnings, data freshness and seven-day trends | See the [referral guide](../dashboards/referrals.md) for monthly helpers and optional local alerts. |
 
-### Daily Sensors (Yesterday's Usage)
-- `sensor.ovo_energy_au_daily_solar_consumption` - Yesterday's solar generation (kWh)
-- `sensor.ovo_energy_au_daily_grid_consumption` - Yesterday's grid import (kWh)
-- `sensor.ovo_energy_au_daily_return_to_grid` - Yesterday's grid export (kWh)
-- `sensor.ovo_energy_au_daily_solar_charge` - Yesterday's OVO solar credit ($)
-- `sensor.ovo_energy_au_daily_grid_charge` - Yesterday's grid usage charge ($)
-- `sensor.ovo_energy_au_daily_return_to_grid_charge` - Yesterday's export credit ($)
+## Install without replacing your dashboard
 
-### Monthly Sensors (Current Month)
-- `sensor.ovo_energy_au_monthly_solar_consumption` - Total solar this month (kWh)
-- `sensor.ovo_energy_au_monthly_grid_consumption` - Total grid this month (kWh)
-- `sensor.ovo_energy_au_monthly_return_to_grid` - Total exports this month (kWh)
-- `sensor.ovo_energy_au_monthly_solar_charge` - Total OVO solar credit this month ($)
-- `sensor.ovo_energy_au_monthly_grid_charge` - Total grid cost this month ($)
-- `sensor.ovo_energy_au_monthly_return_to_grid_charge` - Total export credit this month ($)
+1. Set up **OVO Energy Australia** in Home Assistant and allow a successful refresh. With version 4.13.1 or later, the examples are included under `custom_components/ovo_energy_au/dashboard_examples/` in your configuration directory. Alternatively, open a template above and copy its raw YAML.
+2. Open **Settings > Devices & services > Entities** and filter by OVO Energy Australia. Select the right account. Compare its entity IDs against the sample IDs in the YAML. The examples assume separate category devices and default English names. Older registrations, renamed devices, consolidated devices and multiple accounts can change the IDs.
+3. Edit **a copy** of the YAML. Replace every occurrence of each changed ID, including IDs inside quoted [Markdown templates](https://www.home-assistant.io/dashboards/markdown/). For example, find the **Current Tariff Period** entity and replace `sensor.ovo_energy_au_current_tariff_period` everywhere if it differs. Keep the domain, including `binary_sensor.` for the free window.
+4. Under **Settings > Dashboards**, add a new empty dashboard. Choose admin-only access if appropriate. Open the new dashboard, choose **Edit dashboard**, then open **Raw configuration editor** from the menu. Replace the empty configuration with one entire file, including `title` and `views`. Save.
+5. Check the plan, latest meter day and last bill against MyOVO. Remove rows for data your account does not provide. Keep any customised YAML outside the integration directory, which HACS can replace during updates.
 
-**Monthly sensors include daily breakdown attributes:**
-- `daily_breakdown` - Array of daily entries with date, consumption, and charge
-- `days_in_month` - Number of days tracked
-- `daily_average` - Average consumption per day
-- `daily_max` - Maximum consumption in a single day
-- `daily_charge_average` - Average cost per day
+These examples display sensors only. Dashboard visibility does not protect access to the underlying entities. Avoid putting balances, bills or referral earnings on shared screens. Updating the integration does not automatically change dashboards you previously created.
 
-### Yearly Sensors
-- `sensor.ovo_energy_au_yearly_solar_consumption` - Total solar this year (kWh)
-- `sensor.ovo_energy_au_yearly_grid_consumption` - Total grid this year (kWh)
-- `sensor.ovo_energy_au_yearly_grid_charge` - Total grid cost this year ($)
+## Enable hourly detail
 
-### Hourly Sensors (Last 7 Days)
-- `sensor.ovo_energy_au_hourly_solar_consumption` - Total solar over 7 days (kWh)
-- `sensor.ovo_energy_au_hourly_grid_consumption` - Total grid over 7 days (kWh)
-- `sensor.ovo_energy_au_hourly_return_to_grid` - Total exports over 7 days (kWh)
+In **Settings > Devices & services > Entities**, include disabled entities in the filter. Find each sensor below for the same account, open its settings, enable it and save. Allow time for the integration to reload and refresh. The Simple and Detailed dashboards work without these optional entities.
 
-**Hourly sensors include entry arrays for detailed graphing:**
-- `entries` - Array of hourly data points with timestamps
-- `entry_count` - Number of hourly records
+| Device | Sensors to enable |
+| --- | --- |
+| Hourly Graph Data | Yesterday Grid Hourly, Yesterday Solar Hourly, Yesterday Export Hourly |
+| Hourly Data | Hourly Grid Total (Last 7 Days), Hourly Solar Total (Last 7 Days), Hourly Return to Grid Total (Last 7 Days), Hourly Data Entries |
+| Usage Patterns | Hourly Usage Heatmap |
 
-## Dashboard Options
+The import profile scales each bar to the highest recorded import interval. The adjacent table matches readings by timestamp. Sydney time and the UTC offset identify repeated hours during daylight saving changes. **N/A** means a reading is absent. A row with no readings for any source is omitted. Zero is a reported value. Seven-day totals can cover fewer readings if the provider returns a partial week.
 
-### Option 1: Advanced Dashboard with Graphs (Recommended)
-**File:** `dashboard_monthly_charges.yaml`
+Open the weekdays tile to inspect `heatmap_data` by weekday and hour. Both the four-hour peak and heatmap combine solar and grid readings. Use the import column to answer how much you bought from the grid.
 
-**Features:**
-- Daily bar charts for solar consumption (like OVO dashboard)
-- Daily bar charts for solar and grid charges
-- Combined solar vs grid comparison
-- Monthly statistics summary
-- Requires: [ApexCharts Card](https://github.com/RomRider/apexcharts-card)
+## Read the figures
 
-**Installation:**
-1. Install ApexCharts card via HACS
-2. Copy `dashboard_monthly_charges.yaml` content
-3. Create new dashboard or add to existing one
-4. Paste YAML in edit mode
+- **Tariffs** follow the time zone configured in Home Assistant. Current electricity price and feed-in tariff are in AUD/kWh. The free window indicator follows the plan schedule. It cannot turn equipment on or off.
+- **Meter totals** normally arrive a day later. Latest daily totals use OVO's most recent daily data. Integration Health shows the last meter day and which sources could not refresh. A successful fetch does not mean today's consumption is available.
+- **Billing** uses the configured or detected billing day. OVO monthly totals can cover a different period. The forecast includes supply charges and can be unknown when a charge is missing. Compare the completed bill against the same date range.
+- **Week comparisons** require 14 daily readings. Net usage cost is grid charges less export credits, before supply charges. The two credit rows show different OVO fields. Do not add them together to calculate a bill.
+- **Rates** include all reported import bands in the total. The EV row shows usage charged at the EV rate, including household loads during those hours. For a separate what-if comparison, see the [optional local calculator card](../dashboards/cost-comparison/README.md).
 
-### Option 2: Simple Dashboard (Built-in Cards)
-**File:** `dashboard_simple.yaml`
+## If a card looks wrong
 
-**Features:**
-- Monthly totals and statistics
-- Daily averages
-- Period comparisons
-- No custom components required
-- Uses only built-in Home Assistant cards
-
-**Installation:**
-1. Copy `dashboard_simple.yaml` content
-2. Create new dashboard or add to existing one
-3. Paste YAML in edit mode
-
-## Daily Breakdown Data Structure
-
-The `daily_breakdown` attribute on monthly sensors provides day-by-day data:
-
-```json
-{
-  "daily_breakdown": [
-    {
-      "date": "2026-01-01",
-      "day": 1,
-      "consumption": 35.24,
-      "charge": 0.99,
-      "read_type": "ACTUAL"
-    },
-    {
-      "date": "2026-01-02",
-      "day": 2,
-      "consumption": 32.15,
-      "charge": 0.85,
-      "read_type": "ACTUAL"
-    }
-    // ... one entry per day
-  ],
-  "days_in_month": 20,
-  "daily_average": 34.5,
-  "daily_max": 45.2,
-  "daily_charge_average": 1.05
-}
-```
-
-## Using Daily Breakdown in Custom Cards
-
-### Example 1: ApexCharts Bar Chart
-```yaml
-type: custom:apexcharts-card
-header:
-  title: Daily Solar Consumption
-series:
-  - entity: sensor.ovo_energy_au_monthly_solar_consumption
-    name: Solar kWh
-    type: column
-    color: orange
-    data_generator: |
-      const daily = entity.attributes.daily_breakdown || [];
-      return daily.map(day => {
-        return [new Date(day.date).getTime(), day.consumption];
-      });
-```
-
-### Example 2: Template Sensor for Yesterday's Published Data
-```yaml
-template:
-  - sensor:
-      - name: "Yesterday Solar Credit"
-        state: >
-          {% set target = (now() - timedelta(days=1)).strftime('%Y-%m-%d') %}
-          {% set breakdown = state_attr('sensor.ovo_energy_au_monthly_solar_charge', 'daily_breakdown') %}
-          {% if breakdown %}
-            {% set target_data = breakdown | selectattr('date', 'eq', target) | list %}
-            {% if target_data %}
-              {{ target_data[0].charge }}
-            {% else %}
-              0
-            {% endif %}
-          {% else %}
-            0
-          {% endif %}
-        unit_of_measurement: 'AUD'
-```
-
-### Example 3: Markdown Card with Daily Breakdown Table
-```yaml
-type: markdown
-content: |
-  ## Daily Solar Breakdown
-  {% set breakdown = state_attr('sensor.ovo_energy_au_monthly_solar_consumption', 'daily_breakdown') %}
-  {% if breakdown %}
-  | Date | kWh | Cost |
-  |------|-----|------|
-  {% for day in breakdown[-7:] %}
-  | {{ day.date }} | {{ day.consumption | round(2) }} | ${{ day.charge | round(2) }} |
-  {% endfor %}
-  {% else %}
-  No data available
-  {% endif %}
-```
-
-## Graph Examples
-
-### Monthly Solar Credit Trend
-Shows how your OVO solar credits vary day-by-day throughout the month.
-
-### Solar vs Grid Comparison
-Stacked or grouped bar chart comparing daily solar and grid consumption.
-
-### Running Total
-Line chart showing cumulative consumption/cost throughout the month.
-
-## Tips for Best Results
-
-1. **Data Updates:** The integration polls every 5 minutes, but OVO normally publishes complete usage the following morning; these are not real-time power sensors
-2. **Historical Data:** Hourly sensors fetch 7 days of history to work around API limitations
-3. **Monthly Reset:** Daily breakdown resets at the start of each month
-4. **Graph Refresh:** Graphs update automatically when sensor data changes
-5. **Missing Days:** If integration was offline, some days may be missing from breakdown
-
-## Customization Ideas
-
-1. **Color Coding:** Use red for high costs, green for low costs
-2. **Alerts:** Create automations when daily cost exceeds threshold
-3. **Comparisons:** Compare this month vs last month using templates
-4. **Export:** Use the data in Node-RED or other automation platforms
-5. **Energy Dashboard:** Add to Home Assistant Energy dashboard for unified view
-
-## Troubleshooting
-
-**Q: Daily breakdown is empty**
-A: Wait for next data refresh (5 minutes). Check that monthly sensor has data.
-
-**Q: Graphs don't show data**
-A: Ensure ApexCharts card is installed. Check browser console for errors.
-
-**Q: Some days are missing**
-A: Normal if integration was added mid-month. Will populate over time.
-
-**Q: Statistics show 0**
-A: Need at least one day of data for statistics to calculate.
-
-## Support
-
-For issues or questions:
-- GitHub: https://github.com/HallyAus/OVO_Aus_api/issues
-- Check logs: Settings → System → Logs → Filter by "ovo_energy"
+- **Entity not found** usually means an ID differs or the entity is disabled. Look up the ID in **Developer tools > States** and check every reference in your copy.
+- **Unknown or unavailable** can mean missing data, a partial refresh or an unsupported plan feature. Check Integration Health and MyOVO before treating a value as zero.
+- **Empty chart** can mean Recorder has no history for the price sensors. The hourly profile reads the `hourly_values` attributes directly and does not require Recorder. If those attributes are empty, check the hourly refresh status.
+- **Old custom card errors** can persist in previously copied YAML. Create a new dashboard from the current template and compare it with your existing one before migrating any custom changes.
