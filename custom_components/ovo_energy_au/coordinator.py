@@ -108,6 +108,9 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                             detected_plan,
                         )
                         self.plan_config.plan_type = detected_plan
+                # Choosing a plan or a schedule need not lock every price.
+                # Older pinned entries retain their original fallback values.
+                if self.auto_detect_plan or self.plan_config.rate_overrides is not None:
                     update_plan_config_rates(self.plan_config, processed)
             except OVOEnergyAUApiClientAuthenticationError:
                 raise
@@ -138,6 +141,7 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                     self.plan_config,
                     start_date=window_start,
                     end_date=window_end,
+                    agreements=processed.get("product_agreements") if self.auto_detect_plan else None,
                 )
                 if not self._hourly_payload_is_usable(hourly):
                     if self._hourly_warning_active:

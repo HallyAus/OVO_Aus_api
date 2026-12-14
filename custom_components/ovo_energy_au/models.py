@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TypedDict
 
+from .const import CONF_RATE_OVERRIDES, RATE_FIELDS
+
 
 class RateBreakdownEntry(TypedDict, total=False):
     """A single rate type's breakdown data."""
@@ -131,6 +133,9 @@ class PlanConfig:
     # Day of the month the OVO billing cycle starts (1-31). 1 = calendar month.
     # Drives cycle-aware month-to-date, last-cycle and bill-projection figures.
     billing_cycle_day: int = 1
+    # None preserves older pinned plans' stored fallback rates. An empty set
+    # explicitly selects automatic prices for a manually selected schedule.
+    rate_overrides: frozenset[str] | None = None
 
     @property
     def has_other_split_window(self) -> bool:
@@ -144,6 +149,7 @@ class PlanConfig:
     @classmethod
     def from_dict(cls, data: dict) -> PlanConfig:
         """Create from a dictionary."""
+        overrides = data.get(CONF_RATE_OVERRIDES)
         return cls(
             plan_type=data.get("plan_type", "basic"),
             peak_rate=data.get("peak_rate", 0.35),
@@ -154,6 +160,11 @@ class PlanConfig:
             peak_start_hour=data.get("peak_start_hour"),
             peak_end_hour=data.get("peak_end_hour"),
             billing_cycle_day=data.get("billing_cycle_day", 1) or 1,
+            rate_overrides=(
+                frozenset(key for key in RATE_FIELDS if key in overrides and key in data)
+                if isinstance(overrides, (list, tuple))
+                else None
+            ),
         )
 
     def to_dict(self) -> dict:
@@ -168,4 +179,5 @@ class PlanConfig:
             "peak_start_hour": self.peak_start_hour,
             "peak_end_hour": self.peak_end_hour,
             "billing_cycle_day": self.billing_cycle_day,
+            **({CONF_RATE_OVERRIDES: sorted(self.rate_overrides)} if self.rate_overrides is not None else {}),
         }

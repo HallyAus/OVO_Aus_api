@@ -42,7 +42,7 @@ tariffs, plan savings, and connected vehicles from Home Assistant.
 
 ---
 
-## Dashboard templates in 4.13.1
+## Dashboard templates
 
 [Choose a dashboard](docs/guides/DASHBOARD_GUIDE.md) for an energy overview, a detailed breakdown, hourly data or referral activity. All four use built-in cards. The update includes the YAML files and leaves your existing dashboards untouched.
 
@@ -61,6 +61,17 @@ Integration Health now lists affected sources when only part of a refresh fails.
 A saved manual billing day still takes precedence over statement dates. Rate breakdown totals include all grid import bands. A missing daily supply charge leaves the bill estimate unknown. Genuine zero charges are supported. Last verified referral data stays visible with a stale label during a partial outage until a successful update or reload.
 
 OVO readings are delayed: the Energy Dashboard records changes when this integration receives them. It does not backdate readings to their original consumption hours.
+
+## Time of use and manual prices
+
+Open **Settings → Devices & services → OVO Energy Australia → Configure**. In advanced settings, enter your network's peak start and end hours if OVO does not provide rate labels. The end hour is excluded. Overnight windows work too.
+
+- **Peak Consumption (Last 7 Days)** and **Off-Peak Consumption (Last 7 Days)** show grid imports in kWh. In Developer Tools → States, expand either sensor. Its `daily_breakdown` and `hourly_breakdown` attributes list positive readings for that period, keyed by Sydney date or timestamp with UTC offset. Missing hours are omitted. The two totals exclude other categories such as free usage and unclassified readings.
+- **Peak Cost (Last 7 Days)** and **Off-Peak Cost (Last 7 Days)** show AUD for the corresponding readings. Each requires a charge for every contributing reading. A missing charge or empty period gives an unknown value. An explicit zero charge is valid. These sensors do not estimate a bill from current prices.
+- **Current Electricity Price** gives the live AUD/kWh price in your Home Assistant time zone. **Cost per kWh** is a seven-day average. Change individual prices in advanced settings to override OVO for the relevant period. The rate source appears in the tariff attributes. The original product agreement remains visible in Plan Information. Free windows stay free.
+- For upgrades, previously saved rates remain fallbacks until you explicitly change a price. You can restore automatic prices without changing the billing day or peak window.
+
+OVO labels take priority in historical data. Without a label, Free 3 covers 11:00 to 14:00 and Free 4 covers 11:00 to 15:00. Automatic plan selection uses the agreement covering each reading when available. If the data conflicts, usage can remain unclassified. Historical changes do not rewrite past Home Assistant recorder entries.
 
 ## ⚡ Home Assistant Energy Dashboard
 

@@ -29,6 +29,8 @@ from .const import (
     CONF_PEAK_RATE,
     CONF_PEAK_START_HOUR,
     CONF_PLAN_TYPE,
+    CONF_RATE_OVERRIDES,
+    CONF_RESET_RATES,
     CONF_SHOULDER_RATE,
     DEFAULT_RATES,
     DOMAIN,
@@ -38,8 +40,10 @@ from .const import (
     PLAN_FREE_4,
     PLAN_NAMES,
     PLAN_ONE,
+    RATE_FIELDS,
 )
-from .tariffs import detect_plan_type, get_current_agreement
+from .models import PlanConfig
+from .tariffs import detect_plan_type, get_current_agreement, update_plan_config_rates
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -323,6 +327,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
     def __init__(self) -> None:
         """Initialize options flow."""
         self._options: dict[str, Any] = {}
+        self._displayed_rates: dict[str, float] = {}
 
     def _create_manual_entry(self, user_input: dict[str, Any]) -> FlowResult:
         """Create entry with manual plan and rates."""
@@ -393,6 +398,22 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 options[CONF_PEAK_START_HOUR] = peak_start
                 options[CONF_PEAK_END_HOUR] = peak_end
 
+        if self._displayed_rates:
+            # Compare to the values actually shown, even if the coordinator
+            # refreshed while the user was editing. Keep zero as a real price.
+            saved = self.config_entry.options
+            previous = saved.get(CONF_RATE_OVERRIDES, ()) if saved.get(CONF_PLAN_TYPE) == plan_type else ()
+            overrides = []
+            for key, displayed in self._displayed_rates.items():
+                if key not in options:
+                    continue
+                if user_input.get(CONF_RESET_RATES):
+                    # Do not leave a discarded override as an outage fallback.
+                    options.pop(key)
+                elif key in previous or (key in user_input and user_input[key] != displayed):
+                    overrides.append(key)
+            options[CONF_RATE_OVERRIDES] = overrides
+
         return self.async_create_entry(title="", data=options)
 
     async def async_step_init(self, user_input=None):
@@ -444,7 +465,7 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         """Manage manual plan, billing cycle, peak hours and tariff overrides."""
         current = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
-            return self._create_manual_entry({**self._options, **user_input})
+            return self._create_manual_entry({**self._options, **self._displayed_rates, **user_input})
 
         current_billing_cycle_day = current.get(CONF_BILLING_CYCLE_DAY, 1)
         current_peak_start = current.get(CONF_PEAK_START_HOUR, 0)
@@ -453,11 +474,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
         runtime_data = getattr(self.config_entry, "runtime_data", None)
         if runtime_data is not None and CONF_PLAN_TYPE not in self.config_entry.options:
             current_plan = runtime_data.plan_config.plan_type
-        current_peak = current.get(CONF_PEAK_RATE, 0.35)
-        current_shoulder = current.get(CONF_SHOULDER_RATE, 0.25)
-        current_off_peak = current.get(CONF_OFF_PEAK_RATE, 0.18)
-        current_ev = current.get(CONF_EV_RATE, 0.06)
-        current_flat = current.get(CONF_FLAT_RATE, 0.28)
+        # Never mutate the live coordinator while the options form is open.
+        prices = PlanConfig.from_dict(current)
+        if runtime_data is not None:
+            update_plan_config_rates(prices, getattr(runtime_data, "data", None))
+        self._displayed_rates = {key: getattr(prices, key) for key in RATE_FIELDS}
 
         schema_fields = {
             vol.Required(
@@ -476,21 +497,11 @@ class OptionsFlowHandler(config_entries.OptionsFlow):
                 PLAN_BASIC: PLAN_NAMES[PLAN_BASIC],
                 PLAN_ONE: PLAN_NAMES[PLAN_ONE],
             }),
-            vol.Optional(CONF_PEAK_RATE, default=current_peak): vol.All(
-                vol.Coerce(float), vol.Range(min=0.0, max=2.0)
-            ),
-            vol.Optional(CONF_SHOULDER_RATE, default=current_shoulder): vol.All(
-                vol.Coerce(float), vol.Range(min=0.0, max=2.0)
-            ),
-            vol.Optional(CONF_OFF_PEAK_RATE, default=current_off_peak): vol.All(
-                vol.Coerce(float), vol.Range(min=0.0, max=2.0)
-            ),
-            vol.Optional(CONF_EV_RATE, default=current_ev): vol.All(
-                vol.Coerce(float), vol.Range(min=0.0, max=2.0)
-            ),
-            vol.Optional(CONF_FLAT_RATE, default=current_flat): vol.All(
-                vol.Coerce(float), vol.Range(min=0.0, max=2.0)
-            ),
+            **{
+                vol.Optional(key, default=value): vol.All(vol.Coerce(float), vol.Range(min=0.0, max=2.0))
+                for key, value in self._displayed_rates.items()
+            },
+            vol.Optional(CONF_RESET_RATES, default=False): bool,
         }
         return self.async_show_form(
             step_id="manual_rates",

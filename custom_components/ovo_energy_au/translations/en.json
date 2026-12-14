@@ -34,15 +34,15 @@
     "step": {
       "init": {
         "title": "OVO Energy Settings",
-        "description": "Manage device grouping and options. Your energy plan, tariff rates, and billing cycle start day are automatically detected from OVO Energy.",
+        "description": "OVO detects your plan, tariff rates and billing day automatically. Turning off advanced settings clears the saved plan, schedule and rate overrides.",
         "data": {
-          "consolidate_devices": "Consolidate into single account device",
-          "manual_override": "Advanced: Configure billing cycle, peak hours, or manual tariffs"
+          "consolidate_devices": "Group all entities under one account device",
+          "manual_override": "Advanced settings for your plan, billing cycle and rates"
         }
       },
       "manual_rates": {
-        "title": "Advanced Settings & Overrides",
-        "description": "Customize your billing cycle, distributor-specific peak schedules, or manual tariff rates:\n\n**Billing cycle:** Set to the day your billing cycle begins (1-31). Leave at 1 to follow calendar months or auto-detect from your latest statement.\n\n**Peak schedule:** Free and EV windows are automatic. Set peak start and end hours only if your network distributor uses Time-of-Use peak boundaries not reported by OVO.\n\n**Tariff rates:** Leave rate fields unchanged to continue using rates automatically detected from OVO's API.",
+        "title": "Plan, billing and rates",
+        "description": "Saving pins the selected plan and billing day (1 for calendar months). Set different peak start and end hours to enable peak and off-peak pricing. Free and EV periods take priority.\n\nOnly rates you edit override OVO prices. Existing overrides remain until reset. Enter AUD/kWh, for example 0.13 for 13 cents. Without a peak window, Standard uses the flat rate on The One Plan or the peak rate on other plans. The shoulder rate is for estimated savings.\n\nCurrent Tariff Period and Current Electricity Price show the effective rate. Plan Information shows OVO’s agreement rates. Resetting rates ignores edits to prices and keeps the other settings.",
         "data": {
           "billing_cycle_day": "Billing Cycle Start Day (1-31)",
           "peak_start_hour": "Peak Window Start Hour (0-23)",
@@ -52,7 +52,8 @@
           "shoulder_rate": "Shoulder Rate ($/kWh)",
           "off_peak_rate": "Off-Peak Rate ($/kWh)",
           "ev_rate": "EV Off-Peak Rate ($/kWh)",
-          "flat_rate": "Flat Rate ($/kWh)"
+          "flat_rate": "Flat Rate ($/kWh)",
+          "reset_rates": "Reset all rates to OVO prices"
         }
       }
     }

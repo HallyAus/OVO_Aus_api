@@ -221,9 +221,12 @@ class _SchemaField:
 
 def _install_form_schema(monkeypatch):
     """Record field defaults. The test harness replaces voluptuous with a mock."""
-    monkeypatch.setattr(flow_module.vol, "Required", _SchemaField)
-    monkeypatch.setattr(flow_module.vol, "Optional", _SchemaField)
-    monkeypatch.setattr(flow_module.vol, "Schema", lambda fields: fields)
+    # Patch the module binding once per test. Mutating the shared HA mock
+    # leaves deleted child attributes on newer versions of pytest.
+    schema = MagicMock()
+    schema.Required = schema.Optional = _SchemaField
+    schema.Schema = lambda fields: fields
+    monkeypatch.setattr(flow_module, "vol", schema)
 
 
 def _form_defaults(data_schema):

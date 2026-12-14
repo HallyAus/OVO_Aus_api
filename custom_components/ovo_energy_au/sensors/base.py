@@ -14,6 +14,13 @@ from ..time_utils import parse_ovo_datetime
 
 _LOGGER = logging.getLogger(__name__)
 
+# These category labels are displayed to users; their old values are persistent
+# device registry identifiers and must remain stable across upgrades.
+_DEVICE_CATEGORY_IDENTIFIERS = {
+    "Last Billing Month": "Last Month",
+    "Billing Month to Date": "Month to Date",
+}
+
 _DEFAULT_DISABLED_CATEGORIES = {
     "Daily History",
     "Hourly Data",
@@ -81,7 +88,8 @@ class OVOBaseSensor(CoordinatorEntity, SensorEntity):
             }
         info = {
             "identifiers": {
-                (DOMAIN, f"{self.coordinator.account_id}_{self._device_category}")
+                (DOMAIN, f"{self.coordinator.account_id}_"
+                 f"{_DEVICE_CATEGORY_IDENTIFIERS.get(self._device_category, self._device_category)}")
             },
             "name": f"OVO Energy AU - {self._device_category}",
             "manufacturer": "OVO Energy Australia",
@@ -166,6 +174,15 @@ class OVOEnergySensor(OVOBaseSensor):
             return {}
 
         attrs = {}
+
+        if self._sensor_key in {"tou_peak_consumption", "tou_off_peak_consumption"}:
+            period = "peak" if self._sensor_key == "tou_peak_consumption" else "off_peak"
+            hourly = self.coordinator.data.get("hourly") or {}
+            bucket = hourly.get("time_of_use", {}).get(period, {})
+            return {
+                "daily_breakdown": bucket.get("daily_breakdown", {}),
+                "hourly_breakdown": bucket.get("hourly_breakdown", {}),
+            }
 
         # Add week comparison details
         if "week_comparison" in self._sensor_key:

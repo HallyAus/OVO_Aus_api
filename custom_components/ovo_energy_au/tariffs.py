@@ -15,11 +15,16 @@ from typing import Any
 
 from .const import (
     AU_TIMEZONE,
+    CONF_EV_RATE,
+    CONF_FLAT_RATE,
+    CONF_OFF_PEAK_RATE,
+    CONF_PEAK_RATE,
     PLAN_BASIC,
     PLAN_EV,
     PLAN_FREE_3,
     PLAN_FREE_4,
     PLAN_ONE,
+    RATE_FIELDS,
 )
 from .models import PlanConfig
 
@@ -41,7 +46,7 @@ def detect_plan_type(plan_name: str) -> str | None:
     return None
 
 
-def get_current_agreement(data: dict | None) -> dict[str, Any]:
+def get_current_agreement(data: dict | None, on_date: date | None = None) -> dict[str, Any]:
     """Extract the active agreement without exposing its identifiers."""
     agreements_data = (data or {}).get("product_agreements", data or {})
     if not isinstance(agreements_data, dict):
@@ -54,7 +59,7 @@ def get_current_agreement(data: dict | None) -> dict[str, Any]:
     if not valid:
         return {}
 
-    today = datetime.now(AU_TIMEZONE).date()
+    today = on_date or datetime.now(AU_TIMEZONE).date()
     active = [
         agreement
         for agreement in valid
@@ -105,13 +110,9 @@ def get_product_rates(data: dict | None) -> dict[str, Any]:
 def update_plan_config_rates(plan_config: PlanConfig, data: dict | None) -> None:
     """Refresh fallback rates from the active product agreement in place."""
     rates = get_product_rates(data)
-    for rate_key, attribute in (
-        ("peak", "peak_rate"),
-        ("shoulder", "shoulder_rate"),
-        ("offPeak", "off_peak_rate"),
-        ("evOffPeak", "ev_rate"),
-        ("standard", "flat_rate"),
-    ):
+    for attribute, rate_key in RATE_FIELDS.items():
+        if plan_config.rate_overrides and attribute in plan_config.rate_overrides:
+            continue
         value = _number(rates.get(rate_key))
         if value is not None:
             setattr(plan_config, attribute, value / 100)
@@ -126,7 +127,7 @@ def get_tariff_details(
     hour %= 24
     rates = get_product_rates(data)
     current_period = _period_at_hour(plan_config, rates, hour)
-    rate_cents = _rate_for_period(plan_config, rates, current_period)
+    rate_cents, rate_source, override = _rate_for_period(plan_config, rates, current_period)
 
     next_change = None
     next_period = None
@@ -142,6 +143,7 @@ def get_tariff_details(
         "current_period": current_period,
         "rate_cents_kwh": round(rate_cents, 4),
         "rate_aud_kwh": round(rate_cents / 100, 4),
+        "rate_source": rate_source,
         "next_period_change": next_change,
         "next_period": next_period,
         "current_hour": hour,
@@ -149,6 +151,8 @@ def get_tariff_details(
             "configured_peak_window_and_plan" if plan_config.has_other_split_window else "plan_and_api_rates"
         ),
     }
+    if override:
+        details["rate_override"] = override
     details.update(get_schedule_attributes(plan_config, rates))
     return details
 
@@ -222,31 +226,35 @@ def _rate_for_period(
     plan_config: PlanConfig,
     rates: dict[str, Any],
     period: str,
-) -> float:
-    """Resolve a cents/kWh value, preferring the live product agreement."""
+) -> tuple[float, str, str | None]:
+    """Return cents/kWh, source and any explicit override for this period."""
     if period == "Super Off-Peak (FREE)":
         # The product contract defines this period as $0. OVO has previously
         # returned generic/non-applicable fields in the rate table, so never
         # allow a placeholder to make a FREE state display a non-zero price.
-        return 0.0
+        return 0.0, "plan", None
 
-    fallbacks = {
-        "Peak": ("peak", plan_config.peak_rate * 100),
-        "Off-Peak": ("offPeak", plan_config.off_peak_rate * 100),
-        "EV Off-Peak": ("evOffPeak", plan_config.ev_rate * 100),
-        "Super Off-Peak": ("superOffPeak", plan_config.shoulder_rate * 100),
-    }
-    if period in fallbacks:
-        key, fallback = fallbacks[period]
-        value = _number(rates.get(key), fallback)
-        return fallback if value is None else value
+    # Shoulder is a savings estimate, not the contractual paid midday rate.
+    field = {
+        "Peak": CONF_PEAK_RATE,
+        "Off-Peak": CONF_OFF_PEAK_RATE,
+        "EV Off-Peak": CONF_EV_RATE,
+        "Standard": CONF_FLAT_RATE if plan_config.plan_type == PLAN_ONE else CONF_PEAK_RATE,
+    }.get(period)
+    if field and plan_config.rate_overrides and field in plan_config.rate_overrides:
+        return getattr(plan_config, field) * 100, "manual_override", field
 
-    for key in ("standard", "peak", "shoulder", "offPeak"):
+    keys: tuple[str, ...]
+    if period == "Standard":
+        keys = ("standard", "peak", "shoulder", "offPeak")
+    else:
+        keys = (RATE_FIELDS[field] if field else "superOffPeak",)
+    for key in keys:
         value = _number(rates.get(key))
         if value is not None:
-            return value
-    fallback = plan_config.flat_rate if plan_config.plan_type == PLAN_ONE else plan_config.peak_rate
-    return fallback * 100
+            return value, "ovo", None
+    fallback = getattr(plan_config, field) if field else plan_config.shoulder_rate
+    return fallback * 100, "fallback", None
 
 
 def _in_window(hour: int, start: int | None, end: int | None) -> bool:

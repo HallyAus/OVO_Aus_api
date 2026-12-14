@@ -67,8 +67,9 @@ VEHICLE_SENSOR_DEFINITIONS = [
      SensorDeviceClass.TIMESTAMP, None, "mdi:clock-start"),
     ("telemetry_updated", "Telemetry Updated", "telemetry_updated_at", None,
      SensorDeviceClass.TIMESTAMP, None, "mdi:update"),
+    # Capacity describes storage, unlike the cumulative monthly charging meter.
     ("battery_capacity", "Battery Capacity", "battery_capacity_kwh", UnitOfEnergy.KILO_WATT_HOUR,
-     SensorDeviceClass.ENERGY, SensorStateClass.MEASUREMENT, "mdi:battery-high"),
+     SensorDeviceClass.ENERGY_STORAGE, SensorStateClass.MEASUREMENT, "mdi:battery-high"),
     ("maximum_charge_power", "Maximum Charge Power", "preferences.maximum_charge_power_w",
      UnitOfPower.WATT, SensorDeviceClass.POWER, SensorStateClass.MEASUREMENT, "mdi:flash"),
     ("minimum_charge_power", "Minimum Charge Power", "preferences.minimum_charge_power_w",
@@ -203,7 +204,7 @@ class OVOVehiclePreferencesSensor(OVOVehicleBaseSensor):
     def __init__(self, coordinator, vehicle: dict[str, Any]) -> None:
         super().__init__(coordinator, vehicle, "preferences", "Charging Preferences")
         self._attr_icon = "mdi:tune-vertical"
-        self._attr_entity_category = EntityCategory.CONFIG
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
     def native_value(self) -> str | None:
@@ -222,7 +223,7 @@ class OVOVehicleScheduleSensor(OVOVehicleBaseSensor):
     def __init__(self, coordinator, vehicle: dict[str, Any]) -> None:
         super().__init__(coordinator, vehicle, "schedule", "Charging Schedule")
         self._attr_icon = "mdi:calendar-clock"
-        self._attr_entity_category = EntityCategory.CONFIG
+        self._attr_entity_category = EntityCategory.DIAGNOSTIC
 
     @property
     def native_value(self) -> str | None:

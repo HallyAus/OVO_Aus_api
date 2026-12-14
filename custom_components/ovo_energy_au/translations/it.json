@@ -33,8 +33,16 @@
   "options": {
     "step": {
       "init": {
-        "title": "Aggiorna Impostazioni Piano Energetico",
-        "description": "Modifica il tuo piano elettrico e le tariffe. Le modifiche hanno effetto immediato e aggiornano tutti i calcoli dei costi.\n\n**Suggerimento:** Se hai cambiato piano con OVO, aggiorna la tua selezione qui per garantire un monitoraggio accurato dei costi e dei risparmi.\n\n**Piano Free 3:** L'API di OVO riporta il consumo di punta/fuori punta come \"Other\". Imposta le ore della fascia di punta qui sotto per suddividerlo in punta e fuori punta. Lascia entrambi i valori uguali per disattivare.",
+        "title": "Impostazioni OVO Energy",
+        "description": "OVO rileva il piano, le tariffe e il giorno di fatturazione. Disattivando le opzioni avanzate si cancellano le impostazioni manuali.",
+        "data": {
+          "consolidate_devices": "Raggruppa le entità in un unico dispositivo",
+          "manual_override": "Impostazioni avanzate del piano e delle tariffe"
+        }
+      },
+      "manual_rates": {
+        "title": "Piano, fatturazione e tariffe",
+        "description": "Salvando si fissano il piano e il giorno di fatturazione. Imposta ore di inizio e fine diverse per attivare le fasce di punta e fuori punta. Le fasce gratuite e per veicoli elettrici hanno priorità.\n\nSolo le tariffe modificate (AUD/kWh) sostituiscono i prezzi OVO fino al ripristino. Il prezzo corrente include le modifiche. Le informazioni sul piano mostrano le tariffe OVO. Il ripristino ignora le modifiche ai prezzi e conserva le altre impostazioni.",
         "data": {
           "plan_type": "Piano Energetico",
           "peak_rate": "Tariffa di Punta ($/kWh)",
@@ -44,7 +52,8 @@
           "flat_rate": "Tariffa Unica ($/kWh)",
           "billing_cycle_day": "Giorno di Inizio del Ciclo di Fatturazione (1-31)",
           "peak_start_hour": "Ora di Inizio Fascia di Punta (0-23)",
-          "peak_end_hour": "Ora di Fine Fascia di Punta (0-23)"
+          "peak_end_hour": "Ora di Fine Fascia di Punta (0-23)",
+          "reset_rates": "Ripristina tutte le tariffe OVO"
         }
       }
     }

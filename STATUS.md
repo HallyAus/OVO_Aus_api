@@ -4,6 +4,8 @@ Volatile project state for coding agents and maintainers. Update this file when 
 
 ## 14 December 2026 Sydney
 
+Version 4.13.2 includes the billing device and EV discovery changes from #102, read-only vehicle metadata fixes, historical time-of-use breakdowns and explicit price overrides. See [release notes](docs/releases/v4.13.2.md). Version 4.13.1 shipped at 1d8debe. Verify the current release, installed package and loaded integration independently.
+
 [4.13.0](https://github.com/HallyAus/OVO_Aus_api/releases/tag/v4.13.0) shipped at c277ebe with a clean dependency audit. Source 4.13.1 packages the optional dashboard examples alongside the integration. These templates do not write to Lovelace or create helpers automatically.
 
 Version 4.13.0 includes [PR #107](https://github.com/HallyAus/OVO_Aus_api/pull/107) and [release notes](docs/releases/v4.13.0.md) covering referral counts, source health, tariff and bill estimate fixes, and optional local dashboards. GitHub and the household installation both reported 4.12.0 before release preparation. Verify publication in GitHub Releases and installation separately in HACS.

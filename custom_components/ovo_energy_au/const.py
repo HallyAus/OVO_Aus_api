@@ -27,6 +27,17 @@ CONF_BILLING_CYCLE_DAY = "billing_cycle_day"
 CONF_CONSOLIDATE_DEVICES = "consolidate_devices"
 # Advanced manual override for plan and tariff rates
 CONF_MANUAL_OVERRIDE = "manual_override"
+# Only explicit edits override agreement prices. Older entries stored every
+# prefilled rate alongside the plan, even when only the peak hours changed.
+CONF_RATE_OVERRIDES = "rate_overrides"
+CONF_RESET_RATES = "reset_rates"
+RATE_FIELDS = {
+    CONF_PEAK_RATE: "peak",
+    CONF_SHOULDER_RATE: "shoulder",
+    CONF_OFF_PEAK_RATE: "offPeak",
+    CONF_EV_RATE: "evOffPeak",
+    CONF_FLAT_RATE: "standard",
+}
 
 # Plan types
 PLAN_FREE_3 = "free_3"
