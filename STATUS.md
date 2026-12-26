@@ -4,6 +4,10 @@ Volatile project state for coding agents and maintainers. Update this file when 
 
 ## 26 December 2026 Sydney
 
+Version 4.13.3 is prepared for review. The polling change keeps the five
+minute coordinator cycle and schedules each source separately. See the
+[release notes](docs/releases/v4.13.3.md) for the intervals and manual action.
+
 The proposed CI runtime adds [Pillow's ImageMath fix](https://github.com/python-pillow/Pillow/pull/10641)
 to the test environment for [#117](https://github.com/HallyAus/OVO_Aus_api/issues/117).
 Verification rebuilds the wheel and requires the upstream regression to pass.

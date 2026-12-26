@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.13.3](docs/releases/v4.13.3.md)
+
+- Reduce requests to OVO by refreshing usage hourly and account details every six hours. Known vehicles still update every five minutes. Accounts with no linked vehicle check again daily ([#117](https://github.com/HallyAus/OVO_Aus_api/issues/117)).
+- Keep manual refresh immediate, retry failed reads on the next poll and show when each source last returned usable data.
+- Recalculate tariffs and billing totals on each cycle and request the new hourly date range after Sydney midnight.
+
 ## [4.13.2](docs/releases/v4.13.2.md) - 2026-12-14
 
 - Keep unlabelled free hours separate from peak and off-peak, expose hourly and daily usage, and require actual OVO charges for cost totals (#63, #74).
