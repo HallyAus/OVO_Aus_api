@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from scripts import audit_ha_security_runtime as audit
+from scripts import pillow_backport as pillow
 
 build = audit.build
 JSON_RUNTIME = {**build.json_backport.PINS, **build.json_backport.VERSIONS}
@@ -20,7 +21,7 @@ JSON_RUNTIME = {**build.json_backport.PINS, **build.json_backport.VERSIONS}
 def _inventory():
     return [
         {"name": "homeassistant", "version": build.LOCAL_VERSION},
-        {"name": "Pillow", "version": build.PILLOW_VERSION},
+        {"name": "Pillow", "version": pillow.VERSION},
         {"name": "PyJWT", "version": "2.15.1"},
         *({"name": k, "version": v} for k, v in JSON_RUNTIME.items()),
     ]
@@ -35,6 +36,7 @@ def _report(inventory):
 def provenance(tmp_path, monkeypatch):
     # This minimal fixture exercises HA wheel integrity in isolation.
     monkeypatch.setattr(build.json_backport, "verified_payload", lambda directory: {})
+    monkeypatch.setattr(pillow, "verified_payload", lambda directory: {})
     wheel = tmp_path / f"homeassistant-{build.LOCAL_VERSION}-py3-none-any.whl"
     metadata = (
         "Metadata-Version: 2.4\nName: homeassistant\n"
@@ -142,6 +144,7 @@ def test_provenance_rejects_wheel_path_traversal(provenance):
     {"name": "PyJWT", "version": "2.15.1+unreviewed"},
     {"name": "private-package", "version": "1.0+unreviewed"},
     {"name": "homeassistant", "version": "2026.10.4+unreviewed"},
+    {"name": "Pillow", "version": "13.0.0+unreviewed"},
 ])
 def test_only_the_reviewed_local_identity_can_receive_base_coverage(extra):
     rows = [row for row in _inventory() if row["name"].lower() != extra["name"].lower()] + [extra]
@@ -207,8 +210,8 @@ def test_audit_requires_successful_service_exit_even_with_an_empty_vulnerability
         audit.verify_audit_report(_report(expected), expected, returncode=1)
 
 
-@pytest.mark.parametrize("upstream_vulnerable", [False, True])
-def test_both_actual_local_and_public_base_audits_are_required(tmp_path, monkeypatch, upstream_vulnerable):
+@pytest.mark.parametrize("affected", [set(), {"osv"}, {"pypi"}, {"osv", "pypi"}])
+def test_both_actual_local_and_public_base_audits_are_required(tmp_path, monkeypatch, affected):
     installed = audit.dependency_inventory(_inventory())
     monkeypatch.setattr(audit, "verified_provenance", lambda path: ({"verified": True}, {"one-file": "digest"}))
     monkeypatch.setattr(audit, "collect_runtime", lambda python, manifest: ({"distributions": _inventory()}, installed))
@@ -224,23 +227,40 @@ def test_both_actual_local_and_public_base_audits_are_required(tmp_path, monkeyp
         calls.append((service, actual))
         report = _report(actual)
         returncode = 0
-        if service == "pypi" and upstream_vulnerable:
-            report["dependencies"][0]["vulns"] = [{"id": "affected-public-base-boundary"}]
+        if service in affected:
+            row = next(row for row in report["dependencies"] if row["name"] == "pillow")
+            row["vulns"] = [{"id": "GHSA-rr9w-vmjp-9cg9"}]
             returncode = 1
         Path(command[command.index("-o") + 1]).write_text(json.dumps(report))
         return subprocess.CompletedProcess(command, returncode, stdout="", stderr="")
 
     monkeypatch.setattr(audit.subprocess, "run", run)
     output_dir = tmp_path / "audit"
-    if upstream_vulnerable:
+    if affected:
         with pytest.raises(audit.AuditError, match="Known vulnerabilities"):
             audit.audit_runtime(sys.executable, sys.executable, tmp_path / "provenance.json", output_dir)
     else:
         summary = audit.audit_runtime(sys.executable, sys.executable, tmp_path / "provenance.json", output_dir)
         assert summary["status"] == "passed"
-    assert calls == [("osv", installed), ("pypi", {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES})]
+    public = {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES, "pillow": pillow.BASE}
+    assert calls == [("osv", installed), ("pypi", public)]
     summary = json.loads((output_dir / "summary.json").read_text())
-    assert summary["status"] == ("failed" if upstream_vulnerable else "passed")
+    assert summary["status"] == ("failed" if affected else "passed")
+    for name, service, packages in (("actual_osv", "osv", installed), ("upstream_pypi", "pypi", public)):
+        assert summary[name]["packages"] == len(packages)
+        assert summary[name]["skipped"] == 0
+        assert summary[name]["vulnerabilities"] == int(service in affected)
+        if service in affected:
+            assert "GHSA-rr9w-vmjp-9cg9" in str(summary[name]["findings"])
+
+
+@pytest.mark.parametrize("value", [None, pillow.BASE, "13.1.0", "13.0.0+spoof"])
+def test_rejects_missing_or_substituted_pillow(value):
+    rows = [row for row in _inventory() if row["name"] != "Pillow"]
+    if value is not None:
+        rows.append({"name": "Pillow", "version": value})
+    with pytest.raises(audit.AuditError):
+        audit.dependency_inventory(rows)
 
 
 @pytest.mark.parametrize("tamper", [False, True])
@@ -256,9 +276,9 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
             target = purelib / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.read(name))
-    pillow = purelib / f"pillow-{build.PILLOW_VERSION}.dist-info"
-    pillow.mkdir()
-    (pillow / "METADATA").write_text(f"Name: Pillow\nVersion: {build.PILLOW_VERSION}\n")
+    info = purelib / f"pillow-{pillow.VERSION}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Name: Pillow\nVersion: {pillow.VERSION}\n")
     for package, version in JSON_RUNTIME.items():
         info = purelib / f"{package.replace('-', '_')}-{version}.dist-info"
         info.mkdir()
@@ -271,7 +291,7 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
         assert not marker.exists()
     else:
         runtime, inventory = audit.collect_runtime(str(python), manifest)
-        assert inventory == {"homeassistant": build.LOCAL_VERSION, "pillow": build.PILLOW_VERSION, **JSON_RUNTIME}
+        assert inventory == {"homeassistant": build.LOCAL_VERSION, "pillow": pillow.VERSION, **JSON_RUNTIME}
         assert runtime["verified_wheel_files"] == len(manifest)
 
 

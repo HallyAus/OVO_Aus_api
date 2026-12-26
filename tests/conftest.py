@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 import types
-from datetime import UTC
+from datetime import UTC, timedelta
 from datetime import datetime as _dt
 from unittest.mock import MagicMock
 
@@ -126,6 +126,15 @@ sys.modules.setdefault("voluptuous", ha_mock)
 import pytest  # noqa: E402
 
 from custom_components.ovo_energy_au.models import PlanConfig  # noqa: E402
+
+
+@pytest.fixture
+def advance_time(monkeypatch):
+    """Make an existing successful response due without sleeping or clearing caches."""
+    def advance(**duration):
+        monkeypatch.setattr(dt_mock.now, "return_value", dt_mock.now() + timedelta(**duration))
+
+    return advance
 
 
 @pytest.fixture

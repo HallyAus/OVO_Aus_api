@@ -111,10 +111,11 @@ Before merge:
 - add a regression test for each meaningful bug class fixed.
 
 The temporary HA test dependency in `requirements-test-ha.txt` is an explicitly
-labelled security backport. Build it with `scripts/build_ha_security_runtime.py`
-before installation, then use the normal resolver and `pip check`. Audit the
+labelled security backport. Run `scripts/build_ha_security_runtime.py` and then
+`scripts/pillow_backport.py` in the same output directory before installation.
+Use the normal resolver, `pip check` and `--verify-installed` as in the README. Audit the
 actual runtime with `scripts/audit_ha_security_runtime.py` from a separate scanner
-environment; both the complete actual inventory and verified upstream base must
+environment. Both the complete actual inventory and all verified upstream bases must
 pass. Do not replace this with an incompatible forced Pillow install, package
 exclusions or a local-version-only audit. This test build does not upgrade users'
 Home Assistant installations. Retire the backport when an official compatible

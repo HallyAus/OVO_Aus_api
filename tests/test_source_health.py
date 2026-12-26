@@ -14,7 +14,7 @@ from custom_components.ovo_energy_au.vehicle import (
 
 
 @pytest.mark.asyncio
-async def test_missing_and_failing_vehicle_sources_recover_without_disclosing_identifiers():
+async def test_missing_and_failing_vehicle_sources_recover_without_disclosing_identifiers(advance_time):
     client = MagicMock()
     car = {"id": "private-vehicle-id"}
     client.get_vehicle_data = AsyncMock(side_effect=[
@@ -23,14 +23,25 @@ async def test_missing_and_failing_vehicle_sources_recover_without_disclosing_id
         [dict(car, status="Deauthorised")], [car],
     ])
     client.get_product_agreements = AsyncMock(return_value={
-        "productAgreements": [{"product": {"standingChargeCentsPerDay": 0}}]
+        "productAgreements": [{"product": {
+            "displayName": "The One Plan", "standingChargeCentsPerDay": 0, "unitRatesCentsPerKWH": {"standard": 22},
+        }}]
     })
     client.get_account_extras = AsyncMock(return_value={
         "payments": [], "raf": {"referralCode": "test", "referrals": [], "totalEarned": 0}
     })
-    for method in ("get_interval_data", "get_hourly_data", "get_billing_overview",
-                   "get_usage_info", "get_statements", "get_contact_info"):
-        setattr(client, method, AsyncMock(return_value={}))
+    client.get_interval_data = AsyncMock(return_value={
+        "monthly": {"export": [{"periodFrom": "2026-03-01", "consumption": 2}]},
+    })
+    client.get_hourly_data = AsyncMock(return_value={})
+    client.get_billing_overview = AsyncMock(return_value={
+        "billingInformation": {"minimumDirectDebitAmount": 40}, "unbilledCharges": {"billProgress": 50},
+    })
+    client.get_usage_info = AsyncMock(return_value={"usageV2": {"meterType": "smart"}})
+    client.get_statements = AsyncMock(return_value={"statements": []})
+    client.get_contact_info = AsyncMock(return_value={
+        "accounts": [{"id": "account", "customerId": "private-customer"}],
+    })
     coord = OVOEnergyAUDataUpdateCoordinator(MagicMock(), client, "account")
     coord.last_update_success = True
     health = OVOHealthSensor(coord)
@@ -59,6 +70,7 @@ async def test_missing_and_failing_vehicle_sources_recover_without_disclosing_id
             assert last
         else:
             assert attrs["vehicle_last_successful_update"] == last
+        advance_time(minutes=1440 if status == "none_found" else 5)
 
 
 def test_unavailable_secondary_sources_are_allowlisted():

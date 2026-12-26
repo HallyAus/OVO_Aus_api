@@ -2,6 +2,20 @@
 
 Volatile project state for coding agents and maintainers. Update this file when release/runtime/CI truth changes. Do not put permanent engineering rules here; those belong in `AGENTS.md`. Historical incidents belong in `LEARNINGS.md`.
 
+## 26 December 2026 Sydney
+
+Version 4.13.3 is prepared for review. The polling change keeps the five
+minute coordinator cycle and schedules each source separately. See the
+[release notes](docs/releases/v4.13.3.md) for the intervals and manual action.
+
+The proposed CI runtime adds [Pillow's ImageMath fix](https://github.com/python-pillow/Pillow/pull/10641)
+to the test environment for [#117](https://github.com/HallyAus/OVO_Aus_api/issues/117).
+Verification rebuilds the wheel and requires the upstream regression to pass.
+The public Pillow 13.0.0 base remains subject to [GHSA-rr9w-vmjp-9cg9](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9).
+The gate still requires a clean installed inventory and all four public bases.
+Retire this wheel when a compatible official fix passes the same checks.
+This change does not update Pillow in household installations.
+
 ## 14 December 2026 Sydney
 
 The HACS and hassfest wrappers live in `ci/actions/`. The weekly Docker updater resolved both images but [GitHub rejected PR creation](https://github.com/HallyAus/OVO_Aus_api/actions/runs/49170054472) under `.github/actions/`. The move keeps both pinned digests and the Monday schedule. Verify the next Docker update on the default branch can open a PR for a changed digest.

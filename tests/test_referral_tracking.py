@@ -32,7 +32,7 @@ def test_invalid_snapshots(invalid):
 
 
 @pytest.mark.asyncio
-async def test_account_extras_preserves_last_verified_result_and_separates_failures(monkeypatch):
+async def test_account_extras_preserves_last_verified_result_and_separates_failures(monkeypatch, advance_time):
     class ConfigEntryAuthFailed(Exception):
         pass
 
@@ -84,5 +84,6 @@ async def test_account_extras_preserves_last_verified_result_and_separates_failu
     assert records.native_value == earnings.native_value == 0
     assert records.extra_state_attributes["data_status"] == "fresh"
     assert records.extra_state_attributes["status_counts"] == {}
+    advance_time(hours=6)
     with pytest.raises(ConfigEntryAuthFailed):
         await coordinator._async_update_data()

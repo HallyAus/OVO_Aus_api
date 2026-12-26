@@ -47,7 +47,7 @@ async def async_setup(hass: HomeAssistant, config: dict) -> bool:
         for entry in hass.config_entries.async_entries(DOMAIN):
             coordinator = getattr(entry, "runtime_data", None)
             if coordinator is not None:
-                await coordinator.async_request_refresh()
+                await coordinator.async_refresh()
 
     hass.services.async_register(DOMAIN, "refresh_data", handle_refresh_data)
     return True

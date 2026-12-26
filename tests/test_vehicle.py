@@ -151,7 +151,7 @@ async def test_vehicle_client_uses_verified_get_only_token_chain_and_cache():
         and "/authorize?" not in call[1]
         and not call[1].endswith("/token")
     ]
-    assert data_calls
+    assert len(data_calls) == 4  # Registration and vehicles, twice.
     assert all(call[2]["authorization"] == "Bearer flex-token" for call in data_calls)
     assert all("/users/user-id/" in call[1] for call in data_calls)
     assert all(call[1].startswith("https://") for call in session.calls)
@@ -238,6 +238,28 @@ async def test_rejected_firebase_token_uses_refresh_grant_only_once():
 
 
 @pytest.mark.asyncio
+async def test_changed_customer_cannot_reuse_either_vehicle_grant():
+    session = _FakeSession()
+    client = OVOVehicleApiClient(session, AsyncMock())
+    for customer in ("first", "second", "second"):
+        assert await client.async_get_vehicle_data("account", customer) == []
+    authorisations = [parse_qs(urlparse(call[1]).query)["customer_id"] for call in session.calls
+                      if "/authorize?" in call[1]]
+    assert authorisations == [["first"], ["second"]]
+    assert sum(call[0] == "GET" and call[1].endswith("/token") for call in session.calls) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collection", [{"documents": [{}]}, {"documents": [], "nextPageToken": "more"}])
+async def test_incomplete_discovery_cannot_confirm_a_day_without_vehicles(collection):
+    client = OVOVehicleApiClient(_FakeSession(), AsyncMock())
+    client._get_json = AsyncMock(side_effect=[{}, collection])
+    client._get_flex_token = AsyncMock(return_value=("token", "user"))
+    with pytest.raises(OVOVehicleCommunicationError):
+        await client.async_get_vehicle_data("account", "customer")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad_data", [OVOVehicleCommunicationError(), {"error": "invalid"}])
 async def test_optional_failures_leave_battery_online_and_do_not_report_idle(bad_data):
     client = OVOVehicleApiClient(_FakeSession(), AsyncMock())
@@ -252,6 +274,7 @@ async def test_optional_failures_leave_battery_online_and_do_not_report_idle(bad
         OVOVehicleCommunicationError(),
     ])
     vehicles = await client.async_get_vehicle_data("account", "customer")
+    assert client._get_json.await_count == 5  # Two discovery reads, monthly energy and two device reads.
     coord = MagicMock(data={"vehicles": vehicles}, last_update_success=True)
     sensors = create_vehicle_sensors(coord, vehicles[0])
     assert sensors[0].available and sensors[0].native_value == 52
