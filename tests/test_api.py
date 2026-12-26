@@ -16,8 +16,23 @@ from custom_components.ovo_energy_au.api import (
     OVOEnergyAUApiClient,
     OVOEnergyAUApiClientAuthenticationError,
     OVOEnergyAUApiClientCommunicationError,
+    OVOEnergyAUApiClientError,
 )
 from custom_components.ovo_energy_au.graphql.queries import GET_BILLING_OVERVIEW
+
+
+async def test_vehicle_customer_lookup_cannot_use_a_closed_account():
+    client = OVOEnergyAUApiClient(MagicMock())
+    client._ensure_authenticated = AsyncMock()
+    client._access_token = "fixture"  # pragma: allowlist secret
+    client.get_contact_info = AsyncMock(return_value={"accounts": [
+        {"id": "account", "customerId": "old", "closed": True},
+        {"id": "another", "customerId": "different", "closed": False},
+    ]})
+    client._vehicle_client.async_get_vehicle_data = AsyncMock(return_value=[])
+    with pytest.raises(OVOEnergyAUApiClientError):
+        await client.get_vehicle_data("account")
+    client._vehicle_client.async_get_vehicle_data.assert_not_awaited()
 
 
 class _TokenResponse:

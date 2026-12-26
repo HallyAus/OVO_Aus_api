@@ -9,3 +9,6 @@ homeassistant==2026.10.4+ovo.pillow13.json1
 # This official harness accepts the stable base version's local backport.
 # Keep real HA tests separate from tests/, whose conftest mocks HA modules.
 pytest-homeassistant-custom-component==0.13.375
+# Match HA 2026.10.4's Bluetooth constraint. The harness patches
+# habluetooth.util.recover_adapter, which is absent in habluetooth 10.
+habluetooth==7.1.2

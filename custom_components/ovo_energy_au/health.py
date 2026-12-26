@@ -11,7 +11,7 @@ _VEHICLE_ISSUES = {
     "vendor_authorization", "charge_plan", "charging_times", "monthly_energy",
 }
 _FAILED_SOURCES = {
-    "product_agreements", "supply_charge", "statements", "account", "billing", "usage_info",
+    "interval", "product_agreements", "supply_charge", "statements", "account", "billing", "usage_info",
 }
 
 

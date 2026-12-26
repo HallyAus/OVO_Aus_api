@@ -214,11 +214,13 @@ async def test_contact_data_never_falls_back_to_a_different_active_account():
 
     assert result["account_balance"] is None
     assert result["has_solar"] is None
-    client.get_vehicle_data.assert_awaited_once_with("expected-account", None)
+    client.get_vehicle_data.assert_not_awaited()
+    assert result["vehicle_status"] == "unavailable"
+    assert "account" in result["failed_sources"]
 
 
 @pytest.mark.asyncio
-async def test_hourly_exception_reuses_last_good_payload_without_zeroing():
+async def test_hourly_exception_reuses_last_good_payload_without_zeroing(advance_time):
     client = _client_with_hourly_results(
         [_GOOD_HOURLY_DATA, RuntimeError("transient failure")]
     )
@@ -228,6 +230,7 @@ async def test_hourly_exception_reuses_last_good_payload_without_zeroing():
 
     first = await coordinator._async_update_data()
     last_success = coordinator.hourly_last_success_time
+    advance_time(hours=1)
     second = await coordinator._async_update_data()
 
     assert first["hourly"]["grid_total"] == 1.25
@@ -244,7 +247,7 @@ async def test_hourly_exception_reuses_last_good_payload_without_zeroing():
     [{}, {"solar": [], "export": []}, None],
 )
 async def test_structurally_empty_hourly_response_reuses_last_good_payload(
-    empty_response,
+    empty_response, advance_time,
 ):
     client = _client_with_hourly_results([_GOOD_HOURLY_DATA, empty_response])
     coordinator = OVOEnergyAUDataUpdateCoordinator(
@@ -252,6 +255,7 @@ async def test_structurally_empty_hourly_response_reuses_last_good_payload(
     )
 
     first = await coordinator._async_update_data()
+    advance_time(hours=1)
     second = await coordinator._async_update_data()
 
     assert second["hourly"] == first["hourly"]
@@ -284,15 +288,19 @@ async def test_cold_start_unusable_hourly_data_stays_unavailable(cold_start_resu
 
 
 @pytest.mark.asyncio
-async def test_hourly_status_recovers_after_a_good_response():
+async def test_hourly_status_recovers_after_a_good_response(advance_time):
     client = _client_with_hourly_results([_GOOD_HOURLY_DATA, {}, _GOOD_HOURLY_DATA])
     coordinator = OVOEnergyAUDataUpdateCoordinator(
         MagicMock(), client, "account", PlanConfig()
     )
 
     await coordinator._async_update_data()
+    advance_time(hours=1)
     await coordinator._async_update_data()
+    assert coordinator.hourly_data_status == "stale"
+    advance_time(minutes=5)
     recovered = await coordinator._async_update_data()
+    assert client.get_hourly_data.await_count == 3
 
     assert recovered["hourly"]["grid_total"] == 1.25
     assert coordinator.hourly_data_status == "fresh"

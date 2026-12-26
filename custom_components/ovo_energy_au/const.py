@@ -105,6 +105,9 @@ OAUTH_REDIRECT_URI = f"{API_BASE_URL}?login=oea"
 
 # Update intervals
 FAST_UPDATE_INTERVAL = timedelta(minutes=5)
+USAGE_UPDATE_INTERVAL = timedelta(hours=1)
+ACCOUNT_UPDATE_INTERVAL = timedelta(hours=6)
+VEHICLE_DISCOVERY_INTERVAL = timedelta(days=1)
 
 # Token refresh
 TOKEN_REFRESH_BUFFER_PERCENT = 0.2

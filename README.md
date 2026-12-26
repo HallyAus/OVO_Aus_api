@@ -336,9 +336,22 @@ The integration communicates with OVO Energy Australia's GraphQL API:
 
 - **Authentication:** OAuth2 PKCE flow via Auth0 (`auth.ovoenergy.com.au`)
 - **Token refresh:** Automatic, with 401 retry and re-authentication fallback
-- **Polling interval:** 5 minutes via Home Assistant's `DataUpdateCoordinator`
+- **Polling** runs every five minutes. Each account reuses successful responses on the schedule below.
 - **Data source:** Daily data is available after 6:00 AM for the previous day
 - **Timezone:** Live tariff windows use Home Assistant's configured local timezone; existing API period parsing and historical aggregation use `ZoneInfo("Australia/Sydney")`. Both use timezone-aware datetimes.
+
+| Source | When OVO is checked |
+| --- | --- |
+| Known vehicles, including a temporarily missing vehicle | Every five minutes |
+| Vehicle discovery after a confirmed empty result | Every 24 hours |
+| Interval and hourly usage | Every hour. Hourly usage is also requested when the Sydney date changes. |
+| Plan, statements, payments and referrals, contact and balance, billing overview, meter details | Every six hours. A plan with no remaining active agreement is checked sooner. |
+
+Usage can appear up to about an hour after OVO publishes it. Bills and balances can take about six hours. Home Assistant recalculates date ranges, bill estimates and tariff breakdowns every five minutes. Live tariff windows still follow the Home Assistant local clock.
+
+Failed reads are retried on the next poll. [Refresh energy data](docs/actions.md) checks every source immediately, including newly linked vehicles. Reloading an entry also starts with a fresh set of requests.
+
+Integration Health reports the time of the last successful interval fetch in `last_successful_update`. Hourly usage, referrals and vehicle telemetry keep their own successful fetch times. Recalculating from stored readings leaves those times unchanged.
 
 ### Null Safety
 
