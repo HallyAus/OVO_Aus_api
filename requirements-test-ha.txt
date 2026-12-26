@@ -1,11 +1,16 @@
-# Build this explicitly labelled stable security backport before installing:
+# Build the test wheels first on x86_64 Linux with CPython 3.14, GCC and Git.
 # python scripts/build_ha_security_runtime.py --output-dir /tmp/ovo-ha-security
+# python -I scripts/pillow_backport.py --output-dir /tmp/ovo-ha-security
 # pip install --find-links /tmp/ovo-ha-security -r requirements-test-ha.txt
+# python -m pip check
+# python -I scripts/pillow_backport.py --output-dir /tmp/ovo-ha-security --verify-installed
 # CI-only backports of Pillow 13 and the meteorjson bridge from HA PR 197772.
 # The two metadata-only rebuilds avoid installing the vulnerable native wheel.
 aiohasupervisor==0.6.0+ovo.json1
 webrtc-models==0.3.0+ovo.json1
 homeassistant==2026.10.4+ovo.pillow13.json1
+# This ImageMath backport satisfies HA's public Pillow==13.0.0 constraint.
+pillow==13.0.0+ovo.imagemath1
 # This official harness accepts the stable base version's local backport.
 # Keep real HA tests separate from tests/, whose conftest mocks HA modules.
 pytest-homeassistant-custom-component==0.13.375

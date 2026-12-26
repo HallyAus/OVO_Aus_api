@@ -69,8 +69,11 @@ jobs:
           python -m venv "$RUNNER_TEMP/ovo-ha-build"
           "$RUNNER_TEMP/ovo-ha-build/bin/python" -m pip install build==1.6.1
           "$RUNNER_TEMP/ovo-ha-build/bin/python" scripts/build_ha_security_runtime.py --output-dir "$RUNNER_TEMP/ovo-ha-security"
+          "$RUNNER_TEMP/ovo-ha-build/bin/python" -I scripts/pillow_backport.py --output-dir "$RUNNER_TEMP/ovo-ha-security"
       - run: pip install --find-links "$RUNNER_TEMP/ovo-ha-security" -r requirements-test-ha.txt
       - run: python -m pip check
+      - name: Verify installed Pillow and run its upstream regression suite
+        run: python -I scripts/pillow_backport.py --output-dir "$RUNNER_TEMP/ovo-ha-security" --verify-installed
       - run: python -m pytest tests_ha/ -q --asyncio-mode=auto
 
   security:
@@ -110,22 +113,29 @@ jobs:
           python -m venv "$RUNNER_TEMP/ovo-ha-build"
           "$RUNNER_TEMP/ovo-ha-build/bin/python" -m pip install build==1.6.1
           "$RUNNER_TEMP/ovo-ha-build/bin/python" scripts/build_ha_security_runtime.py --output-dir "$RUNNER_TEMP/ovo-ha-security"
+          "$RUNNER_TEMP/ovo-ha-build/bin/python" -I scripts/pillow_backport.py --output-dir "$RUNNER_TEMP/ovo-ha-security"
       - run: pip install --find-links "$RUNNER_TEMP/ovo-ha-security" -r requirements-test-ha.txt
       - run: python -m pip check
+      - name: Verify installed Pillow and run its upstream regression suite
+        run: python -I scripts/pillow_backport.py --output-dir "$RUNNER_TEMP/ovo-ha-security" --verify-installed
       # Test the exact resolved environment that is audited in this job too.
       - run: python -m pytest tests_ha/ -q --asyncio-mode=auto
       # Keep the scanner isolated from HA's dependency pins. Audit every actual
-      # package with OSV and additionally the verified upstream HA base with
+      # package with OSV and additionally all four public base versions with
       # PyPI, so the local version label cannot hide an upstream advisory.
-      - name: Audit actual dependencies and the upstream base without exclusions
+      - name: Prepare the isolated security scanner
+        id: scanner
         run: |
           python -m venv "$RUNNER_TEMP/ovo-ha-auditor"
           "$RUNNER_TEMP/ovo-ha-auditor/bin/python" -m pip install pip-audit==2.10.1
+      - name: Audit actual dependencies and all public bases without exclusions
+        run: |
           "$RUNNER_TEMP/ovo-ha-auditor/bin/python" scripts/audit_ha_security_runtime.py \
             --runtime-python "$(command -v python)" \
             --provenance "$RUNNER_TEMP/ovo-ha-security/provenance.json" \
             --output-dir "$RUNNER_TEMP/ovo-ha-audit"
       - name: Audit the isolated build and scanner dependencies
+        if: ${{ !cancelled() && steps.scanner.outcome == 'success' }}
         run: |
           OVO_BUILD_SITE_PACKAGES=$("$RUNNER_TEMP/ovo-ha-build/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
           OVO_AUDITOR_SITE_PACKAGES=$("$RUNNER_TEMP/ovo-ha-auditor/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')

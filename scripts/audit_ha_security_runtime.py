@@ -1,7 +1,7 @@
 """Audit the verified HA backport without installing or resolving packages.
 
 The actual installed versions are audited with OSV, including the explicitly
-labeled local HA build. The verified upstream HA base is also audited with
+labeled local builds. All four verified upstream bases are also audited with
 PyPI: a local suffix can sort beyond an advisory's ``last_affected`` boundary.
 Both services must pass; no package or vulnerability is excluded.
 """
@@ -16,18 +16,29 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-if __package__:
+if TYPE_CHECKING or __package__:
     from . import build_ha_security_runtime as build
+    from . import pillow_backport as pillow
 else:
     import build_ha_security_runtime as build
+    import pillow_backport as pillow
 
 
 class AuditError(ValueError):
     """The runtime, its provenance, or either security audit failed validation."""
+
+
+class Findings(AuditError):
+    """Keep complete, validated scanner findings visible when the gate fails."""
+
+    def __init__(self, report: dict):
+        self.report = report
+        super().__init__("Known vulnerabilities were reported: " + ", ".join(report["findings"]))
 
 
 # -I prevents the checkout/PYTHONPATH from shadowing runtime modules. Verify the
@@ -130,15 +141,16 @@ def verified_provenance(path: Path) -> tuple[dict, dict[str, str]]:
     if not manifest:
         raise AuditError("Empty wheel payload")
     manifest.update(build.json_backport.verified_payload(path.parent))
+    manifest.update(pillow.verified_payload(path.parent))
     return provenance, manifest
 
 
-def dependency_inventory(rows: list[dict]) -> dict[str, str]:
+def dependency_inventory(rows: object) -> dict[str, str]:
     """Reject ambiguous metadata or unexpected downstream package identities."""
     if not isinstance(rows, list) or not rows:
         raise AuditError("Missing installed-distribution inventory")
-    local_versions = {"homeassistant": build.LOCAL_VERSION, **build.json_backport.VERSIONS}
-    result = {}
+    local_versions = {"homeassistant": build.LOCAL_VERSION, **build.json_backport.VERSIONS, "pillow": pillow.VERSION}
+    result: dict[str, str] = {}
     for row in rows:
         if not isinstance(row, dict):
             raise AuditError("Invalid installed distribution metadata")
@@ -159,7 +171,7 @@ def dependency_inventory(rows: list[dict]) -> dict[str, str]:
         result[canonical_name] = version
     if result.get("homeassistant") != build.LOCAL_VERSION:
         raise AuditError("Runtime is not the reviewed, explicitly labeled HA backport")
-    if result.get("pillow") != build.PILLOW_VERSION:
+    if result.get("pillow") != pillow.VERSION or pillow.BASE != build.PILLOW_VERSION:
         raise AuditError("Runtime Pillow does not match the patched requirement")
     required = {**build.json_backport.PINS, **build.json_backport.VERSIONS}
     if "orjson" in result or any(result.get(key) != value for key, value in required.items()):
@@ -192,6 +204,7 @@ def verify_audit_report(report: dict, expected: dict[str, str], returncode: int)
     if not isinstance(rows, list):
         raise AuditError("Audit report has no dependency results")
     found = {}
+    findings = []
     for row in rows:
         if not isinstance(row, dict) or "skip_reason" in row:
             raise AuditError("The audit skipped a distribution")
@@ -202,11 +215,17 @@ def verify_audit_report(report: dict, expected: dict[str, str], returncode: int)
             raise AuditError("Audit report contains duplicate distributions")
         if not isinstance(row.get("vulns"), list):
             raise AuditError("Audit report is missing vulnerability results")
-        if row["vulns"]:
-            raise AuditError("Known vulnerabilities were reported")
+        for vulnerability in row["vulns"]:
+            identifier = vulnerability.get("id") if isinstance(vulnerability, dict) else None
+            if not isinstance(identifier, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]+", identifier):
+                raise AuditError("Malformed vulnerability identifier")
+            findings.append(f"{name}=={row['version']} {identifier}")
         found[name] = row["version"]
     if found != expected:
         raise AuditError("Audit coverage does not exactly match the required inventory")
+    if findings:
+        raise Findings({"packages": len(found), "vulnerabilities": len(findings), "skipped": 0,
+                        "findings": findings, "exit_code": returncode})
     if returncode != 0:
         raise AuditError("The vulnerability service did not complete successfully")
     return {"packages": len(found), "vulnerabilities": 0, "skipped": 0}
@@ -242,10 +261,19 @@ def audit_runtime(runtime_python: str, auditor_python: str, provenance_path: Pat
         (output_dir / "runtime-inventory.json").write_text(json.dumps(runtime, indent=2) + "\n")
         summary["provenance"] = provenance
         summary["verified_wheel_files"] = len(manifest)
-        # Audit the exact public bases of all three verified local builds, too.
-        upstream = {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES}
-        summary["actual_osv"] = run_service(auditor_python, "osv", installed, output_dir, "actual-osv")
-        summary["upstream_pypi"] = run_service(auditor_python, "pypi", upstream, output_dir, "upstream-pypi")
+        # A local version may sort beyond an advisory's last affected version.
+        # Run both checks even if one fails. Neither may pass with a finding.
+        upstream = {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES, "pillow": pillow.BASE}
+        failures = []
+        for label, service, inventory in (("actual-osv", "osv", installed), ("upstream-pypi", "pypi", upstream)):
+            key = label.replace("-", "_")
+            try:
+                summary[key] = run_service(auditor_python, service, inventory, output_dir, label)
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                summary[key] = error.report if isinstance(error, Findings) else {"error": str(error)}
+                failures.append(f"{label}: {error}")
+        if failures:
+            raise AuditError(" | ".join(failures))
         summary["status"] = "passed"
     except (ValueError, OSError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
         summary["error"] = str(error)
@@ -269,7 +297,8 @@ def main() -> None:
         )
     except AuditError as error:
         parser.exit(1, f"Security runtime audit failed: {error}\n")
-    print(f"Verified {result['actual_osv']['packages']} actual distributions and all three upstream bases; no known vulnerabilities or skips")
+    print(f"Verified {result['actual_osv']['packages']} actual distributions and "
+          f"{result['upstream_pypi']['packages']} public bases without findings or skips")
 
 
 if __name__ == "__main__":

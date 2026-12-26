@@ -383,23 +383,30 @@ Contributions are welcome. Here is how to get started:
 
 ### Home Assistant runtime and security checks
 
-The real Home Assistant tests use a clearly labelled security backport of
-HA 2026.10.4 with the already merged upstream Pillow 13 fix. The builder verifies
-the official source commit and the exact patch, updates every affected pin, and
-checks the wheel before installation. Use Python 3.14 in an isolated environment
-and a fresh output directory:
+The real Home Assistant tests use HA 2026.10.4 with the Pillow 13 and meteorjson
+compatibility changes. A separate test wheel applies [Pillow's ImageMath fix](https://github.com/python-pillow/Pillow/pull/10641)
+to Pillow 13.0.0. Only the affected extension is recompiled. The builder checks
+the input hashes and retains the original licences and upstream inventories.
+Use standard CPython 3.14 on x86_64 Linux with its development headers, GCC and
+Git. Start in a fresh virtual environment with unused output directories.
 
 ```bash
-python -m pip install build==1.6.1
-python scripts/build_ha_security_runtime.py --output-dir /tmp/ovo-ha-security
+python -m venv /tmp/ovo-ha-build
+/tmp/ovo-ha-build/bin/python -m pip install build==1.6.1
+/tmp/ovo-ha-build/bin/python scripts/build_ha_security_runtime.py --output-dir /tmp/ovo-ha-security
+/tmp/ovo-ha-build/bin/python -I scripts/pillow_backport.py --output-dir /tmp/ovo-ha-security
 python -m pip install --find-links /tmp/ovo-ha-security -r requirements-test-ha.txt
 python -m pip check
+python -I scripts/pillow_backport.py --output-dir /tmp/ovo-ha-security --verify-installed
 python -m pytest tests_ha/ -q --asyncio-mode=auto
 ```
 
-Run the dependency scanner from a separate environment so it cannot alter HA's
-pins. It checks the complete installed inventory and the verified upstream base,
-rejects missing or skipped packages, and retains the reports:
+Verification rebuilds Pillow on the same host, compares every installed payload
+file and requires all 26 upstream ImageMath tests to pass. Run the scanner in
+a separate environment on that host. It checks every installed distribution
+with OSV and all four public base versions with PyPI. Missing packages, skipped
+checks and any findings, including [the Pillow advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+against the public base, block a merge even when the local regression passes.
 
 ```bash
 python -m venv /tmp/ovo-ha-auditor
