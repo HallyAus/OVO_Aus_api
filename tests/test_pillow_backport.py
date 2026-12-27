@@ -5,6 +5,7 @@ import csv
 import hashlib
 import io
 import json
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -149,6 +150,57 @@ def test_installed_payload_checked_before_import(local_build, tmp_path, monkeypa
         backport.verify_installed(local_build)
 
 
+@pytest.mark.parametrize("change", ["none", "wrong_module", "test_error", "missing_case", "stale"])
+def test_evidence_requires_verified_loaded_extension_and_fresh_tests(local_build, tmp_path, monkeypatch, change):
+    site = tmp_path / "site"
+    with zipfile.ZipFile(local_build / backport.WHEEL) as archive:
+        archive.extractall(site)
+    extension = site / backport.NATIVE
+    if change == "wrong_module":
+        extension = tmp_path / "shadow.so"
+        extension.write_bytes(REBUILT)
+    dist = SimpleNamespace(version=backport.VERSION, locate_file=site.joinpath)
+    monkeypatch.setattr(backport.metadata, "distribution", lambda name: dist)
+    pil = SimpleNamespace(Image=SimpleNamespace(__version__=backport.BASE),
+                          _imagingmath=SimpleNamespace(__file__=str(extension)))
+    monkeypatch.setitem(sys.modules, "PIL", pil)
+    output = tmp_path / "proof.json"
+    monkeypatch.setattr(sys, "argv", ["pillow_backport.py", "--verify-installed", "--output-dir", str(local_build),
+                                      "--audit-evidence", str(output)])
+    calls = []
+
+    def run(command, **kwargs):
+        assert command[:4] == [sys.executable, "-I", "-m", "pytest"]
+        assert "--noconftest" in command and kwargs["check"] and command[-1] == backport.REGRESSION
+        assert kwargs["env"]["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+        calls.append("pytest")
+        if change == "test_error":
+            raise subprocess.CalledProcessError(1, command)
+        cases = sorted(backport.REGRESSION_CASES)
+        if change == "missing_case":
+            cases.pop()
+        xml = '<testsuites><testsuite tests="26" skipped="0" errors="0" failures="0">'
+        xml += "".join(f'<testcase name="{name}"/>' for name in cases)
+        (Path(kwargs["cwd"]) / "results.xml").write_text(xml + "</testsuite></testsuites>")
+
+    monkeypatch.setattr(backport.subprocess, "run", run)
+    if change == "none":
+        backport.main()
+        proof = json.loads(output.read_text())
+        assert proof["build"] == json.loads((local_build / "pillow-provenance.json").read_text())
+        backport._check_regressions(proof["junit"].encode())
+    elif change == "stale":
+        output.write_text("stale")
+        with pytest.raises(FileExistsError):
+            backport.main()
+        assert output.read_text() == "stale"
+    else:
+        with pytest.raises(subprocess.CalledProcessError if change == "test_error" else ValueError):
+            backport.main()
+        assert not output.exists()
+    assert calls == ([] if change == "wrong_module" else ["pytest"])
+
+
 def test_existing_artifact_is_never_overwritten(tmp_path):
     wheel = tmp_path / backport.WHEEL
     wheel.write_bytes(b"old")
@@ -157,20 +209,29 @@ def test_existing_artifact_is_never_overwritten(tmp_path):
     assert Path(wheel).read_bytes() == b"old"
 
 
-@pytest.mark.parametrize("change", ["none", "missing", "renamed", "skipped", "duplicate", "failed"])
+@pytest.mark.parametrize("change", [
+    "none", "missing", "renamed", "skipped", "duplicate", "failed", "replaced", "failures", "errors", "bad_xml",
+])
 def test_upstream_suite_requires_every_case_including_the_fix(change):
-    cases = ["test_binary_int32_min", *(f"test_{n}" for n in range(25))]
+    cases = ["test_binary_int32_min", *sorted(backport.REGRESSION_CASES - {"test_binary_int32_min"})]
     if change == "missing":
         cases.pop()
     elif change == "renamed":
         cases[0] = "test_something_else"
     elif change == "duplicate":
         cases[-1] = cases[1]
+    elif change == "replaced":
+        cases[-1] = "test_something_else"
     result = "".join(f'<testcase name="{name}"/>' for name in cases)
     if change in {"skipped", "failed"}:
         marker = "skipped" if change == "skipped" else "failure"
         result = result.replace("/>", f"><{marker}/></testcase>", 1)
-    xml = f"<testsuites><testsuite>{result}</testsuite></testsuites>".encode()
+    xml = (f'<testsuites><testsuite tests="26" skipped="0" errors="0" failures="0">'
+           f'{result}</testsuite></testsuites>').encode()
+    if change in {"failures", "errors"}:
+        xml = xml.replace(f'{change}="0"'.encode(), f'{change}="1"'.encode())
+    elif change == "bad_xml":
+        xml = xml[:-2]
     if change == "none":
         backport._check_regressions(xml)
     else:

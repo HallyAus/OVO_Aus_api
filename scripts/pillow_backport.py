@@ -36,6 +36,16 @@ PATCHED_SHA = "d697d3af7939a965bd9d1d8778b4e5a65d9393cbaa9b74f8146e1f6a3de7d1dc"
 SOURCE = f"pillow-{BASE}.tar.gz"
 UPSTREAM = f"pillow-{BASE}-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
 REGRESSION = "test_imagemath_lambda_eval.py"
+# Exact cases in the pinned upstream fixture. A replacement test cannot
+# compensate for a missing one, even if the total is unchanged.
+REGRESSION_CASES = frozenset({
+    "test_sanity", "test_ops", "test_logical", "test_convert", "test_compare", "test_one_image_larger",
+    "test_abs", "test_binary_mod", "test_binary_int32_min", "test_bitwise_invert", "test_bitwise_and",
+    "test_bitwise_or", "test_bitwise_xor", "test_bitwise_leftshift", "test_bitwise_rightshift",
+    "test_logical_eq", "test_logical_ne", "test_logical_lt", "test_logical_le", "test_logical_gt",
+    "test_logical_ge", "test_logical_equal", "test_logical_not_equal", "test_reflected_operands",
+    "test_unsupported_mode", "test_bad_operand_type",
+})
 TAG = "cp314-cp314-linux_x86_64"
 WHEEL = f"pillow-{VERSION}-{TAG}.whl"
 NATIVE = "PIL/_imagingmath.cpython-314-x86_64-linux-gnu.so"
@@ -227,18 +237,24 @@ def build(directory: Path, cache: Path | None = None) -> None:
     print(f"Built {WHEEL} with the upstream ImageMath fix")
 
 
-def verified_payload(directory: Path) -> dict[str, str]:
+def _verified_build(directory: Path) -> tuple[dict, dict[str, str]]:
     """Reject a replaced wheel even when its adjacent provenance has also changed."""
     expected, receipt, files = _rebuild(directory)
     if (_read(directory / WHEEL, len(expected)) != expected
             or json.loads(_read(directory / "pillow-provenance.json", 8192)) != receipt):
         raise ValueError("Pillow wheel or provenance failed the independent rebuild")
+    return receipt, files
+
+
+def verified_payload(directory: Path) -> dict[str, str]:
+    """Return the file digests for the independent inventory check."""
+    _, files = _verified_build(directory)
     return files
 
 
-def verify_installed(directory: Path) -> None:
+def verify_installed(directory: Path) -> dict:
     """Run with the isolated test interpreter before executing upstream tests."""
-    expected = verified_payload(directory)
+    receipt, expected = _verified_build(directory)
     dist = metadata.distribution("Pillow")
     if dist.version != VERSION:
         raise ValueError("Unexpected Pillow distribution")
@@ -250,21 +266,30 @@ def verify_installed(directory: Path) -> None:
     from PIL import Image, _imagingmath
 
     if (Image.__version__ != BASE
-            or not Path(_imagingmath.__file__).samefile(site / NATIVE)):
+            or not Path(_imagingmath.__file__).samefile(site / NATIVE)
+            or _sha(_read(Path(_imagingmath.__file__), 1024 * 1024)) != receipt["extension_sha256"]):
         raise ValueError("Unexpected Pillow core or loaded ImageMath extension")
     print(f"Verified {len(expected)} installed Pillow files and the loaded extension")
+    return receipt
 
 
 def _check_regressions(report: bytes) -> None:
     """The pinned upstream module has 26 cases and no expected skips."""
-    cases = ET.fromstring(report).findall(".//testcase")
-    names = {case.get("name") for case in cases}
-    if (len(cases) != 26 or len(names) != 26 or None in names or "test_binary_int32_min" not in names
-            or any(case.find(tag) is not None for case in cases for tag in ("skipped", "error", "failure"))):
+    try:
+        root = ET.fromstring(report)
+    except ET.ParseError as error:
+        raise ValueError("Invalid upstream Pillow regression report") from error
+    suites = root.findall("testsuite")
+    cases = root.findall("testsuite/testcase")
+    if (root.tag != "testsuites" or len(suites) != 1 or len(root) != 1
+            or len(cases) != 26 or {case.get("name") for case in cases} != REGRESSION_CASES
+            or suites[0].get("tests") != "26"
+            or any(suites[0].get(key) != "0" for key in ("skipped", "errors", "failures"))
+            or any(root.find(f".//{tag}") is not None for tag in ("skipped", "error", "failure"))):
         raise ValueError("Incomplete or unsuccessful upstream Pillow regression suite")
 
 
-def _run_regressions(directory: Path) -> None:
+def _run_regressions(directory: Path) -> bytes:
     """Test the verified module without project plugins, filters or cached bytecode."""
     env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
     for name in ("PYTEST_ADDOPTS", "PYTEST_PLUGINS"):
@@ -277,20 +302,28 @@ def _run_regressions(directory: Path) -> None:
              "-p", "no:cacheprovider", "--junitxml=results.xml", REGRESSION],
             cwd=tmp, env=env, timeout=120, check=True,
         )
-        _check_regressions(_read(Path(tmp) / "results.xml", 1024 * 1024))
+        report = _read(Path(tmp) / "results.xml", 1024 * 1024)
+        _check_regressions(report)
     print("All 26 upstream ImageMath tests passed, including test_binary_int32_min")
+    return report
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output-dir", type=Path, required=True)
+    parser.add_argument("--audit-evidence", type=Path, help="Write fresh build and test evidence after verification")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--input-dir", type=Path, help="Optional offline copy of the exact pinned inputs")
     mode.add_argument("--verify-installed", action="store_true", help="Verify files and run upstream regressions")
     args = parser.parse_args()
     if args.verify_installed:
-        verify_installed(args.output_dir)
-        _run_regressions(args.output_dir)
+        receipt = verify_installed(args.output_dir)
+        report = _run_regressions(args.output_dir)
+        if args.audit_evidence:
+            with args.audit_evidence.open("x", encoding="utf-8") as output:
+                json.dump({"build": receipt, "junit": report.decode("utf-8")}, output)
+    elif args.audit_evidence:
+        parser.error("--audit-evidence requires --verify-installed")
     else:
         build(args.output_dir, args.input_dir)
 

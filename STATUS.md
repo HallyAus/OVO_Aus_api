@@ -2,6 +2,16 @@
 
 Volatile project state for coding agents and maintainers. Update this file when release/runtime/CI truth changes. Do not put permanent engineering rules here; those belong in `AGENTS.md`. Historical incidents belong in `LEARNINGS.md`.
 
+## 28 December 2026 Sydney
+
+The dependency audit for [PR #118](https://github.com/HallyAus/OVO_Aus_api/pull/118)
+keeps the stock Pillow 13.0.0 finding visible. It can recognise the ImageMath
+fix in the isolated test runtime after both complete scans, independent
+rebuilds, installed file and loaded extension checks, and a fresh run of all
+26 upstream tests. Every other finding blocks release. When PyPI lists a fix
+for this advisory, review the official build and retire the temporary backport.
+See the [audit instructions](README.md) for the evidence recorded by the gate.
+
 ## 26 December 2026 Sydney
 
 Version 4.13.3 is prepared for review. The polling change keeps the five

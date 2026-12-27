@@ -405,8 +405,18 @@ Verification rebuilds Pillow on the same host, compares every installed payload
 file and requires all 26 upstream ImageMath tests to pass. Run the scanner in
 a separate environment on that host. It checks every installed distribution
 with OSV and all four public base versions with PyPI. Missing packages, skipped
-checks and any findings, including [the Pillow advisory](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
-against the public base, block a merge even when the local regression passes.
+checks, scanner errors and any finding in the installed inventory block a merge.
+
+PyPI flags [CVE-2026-137940](https://github.com/advisories/GHSA-rr9w-vmjp-9cg9)
+in stock Pillow 13.0.0. The audit keeps that finding and its exit code in
+`upstream_pypi`. It records `fixed_in_runtime` only when this is the sole
+finding and the installed `13.0.0+ovo.imagemath1` proves it contains
+[the upstream fix](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08).
+The scanner and test interpreters independently rebuild the wheel. The audit
+compares the pinned inputs, patch, wheel and loaded extension, then requires
+a fresh pass of all 26 named upstream cases. Any other public finding, a
+published fix listed for this advisory or a mismatch blocks the merge.
+The wheel is used only in CI and is absent from the HACS release.
 
 ```bash
 python -m venv /tmp/ovo-ha-auditor
