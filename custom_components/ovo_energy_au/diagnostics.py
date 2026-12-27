@@ -40,7 +40,7 @@ async def async_get_config_entry_diagnostics(
     product = get_current_product(data)
     vehicles = data.get("vehicles") or []
 
-    last_success = getattr(coordinator, "last_update_success_time", None)
+    last_success = getattr(coordinator, "interval_last_success_time", None)
     hourly_status = getattr(coordinator, "hourly_data_status", "unknown")
     if hourly_status not in {"fresh", "stale", "unavailable"}:
         hourly_status = "unknown"

@@ -29,7 +29,9 @@ def client():
         "displayName": "The Basic Plan", "unitRatesCentsPerKWH": {"peak": 35}}}]})
     for name in ("get_statements", "get_account_extras", "get_billing_overview", "get_usage_info"):
         setattr(client, name, AsyncMock(return_value={}))
-    client.get_contact_info = AsyncMock(return_value={"accounts": []})
+    client.get_contact_info = AsyncMock(return_value={
+        "accounts": [{"id": "fixture-account", "customerId": "fixture-customer"}],
+    })
     client.get_vehicle_data = AsyncMock(return_value=[])
     return client
 

@@ -376,6 +376,7 @@ class OVOVehicleApiClient:
             str, tuple[str, str | None, datetime]
         ] = {}
         self._kaluza_auth_lock = asyncio.Lock()
+        self._customer_by_account: dict[str, str] = {}
 
     @staticmethod
     def _pkce_value() -> str:
@@ -526,16 +527,15 @@ class OVOVehicleApiClient:
         self, account_id: str, customer_id: str, *, force: bool = False
     ) -> str:
         """Return a valid account-scoped Kaluza token, preferring refresh."""
-        async with self._kaluza_auth_lock:
-            cached = self._kaluza_tokens.get(account_id)
-            if not force and cached and datetime.now(UTC) < cached[2]:
-                return cached[0]
-            if cached and cached[1]:
-                try:
-                    return await self._refresh_kaluza_token(account_id, cached[1])
-                except OVOVehicleAuthenticationError:
-                    self._kaluza_tokens.pop(account_id, None)
-            return await self._authorize_kaluza(account_id, customer_id)
+        cached = self._kaluza_tokens.get(account_id)
+        if not force and cached and datetime.now(UTC) < cached[2]:
+            return cached[0]
+        if cached and cached[1]:
+            try:
+                return await self._refresh_kaluza_token(account_id, cached[1])
+            except OVOVehicleAuthenticationError:
+                self._kaluza_tokens.pop(account_id, None)
+        return await self._authorize_kaluza(account_id, customer_id)
 
     async def _get_json(
         self, url: str, bearer_token: str, *, optional: bool = False
@@ -594,12 +594,20 @@ class OVOVehicleApiClient:
     async def _fetch_with_token(
         self, account_id: str, customer_id: str, *, force: bool = False
     ) -> list[dict[str, Any]]:
-        kaluza_access_token = await self._get_kaluza_token(
-            account_id, customer_id, force=force
-        )
-        token, user_id = await self._get_flex_token(
-            account_id, kaluza_access_token, force=force
-        )
+        # A refreshed contact can identify a different customer. Bind both
+        # grants to that identity together, before any telemetry is requested.
+        async with self._kaluza_auth_lock:
+            previous = self._customer_by_account.get(account_id)
+            if previous is not None and previous != customer_id:
+                self._kaluza_tokens.pop(account_id, None)
+                self._token_cache.pop(account_id, None)
+            self._customer_by_account[account_id] = customer_id
+            kaluza_access_token = await self._get_kaluza_token(
+                account_id, customer_id, force=force
+            )
+            token, user_id = await self._get_flex_token(
+                account_id, kaluza_access_token, force=force
+            )
         user = quote(user_id, safe="")
         root = f"{FIRESTORE_BASE_URL}/users/{user}"
         registration_raw = await self._get_json(
@@ -620,6 +628,9 @@ class OVOVehicleApiClient:
         }
 
         if not device_ids:
+            # Only a complete, empty collection can justify a day without discovery.
+            if registrations or vehicles or registration_raw.get("nextPageToken") or vehicles_raw.get("nextPageToken"):
+                raise OVOVehicleCommunicationError("Incomplete vehicle discovery")
             return []
 
         # An unavailable schedule must not take battery and range offline.

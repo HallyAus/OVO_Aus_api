@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from scripts import audit_ha_security_runtime as audit
+from scripts import pillow_backport as pillow
 
 build = audit.build
 JSON_RUNTIME = {**build.json_backport.PINS, **build.json_backport.VERSIONS}
@@ -20,7 +21,7 @@ JSON_RUNTIME = {**build.json_backport.PINS, **build.json_backport.VERSIONS}
 def _inventory():
     return [
         {"name": "homeassistant", "version": build.LOCAL_VERSION},
-        {"name": "Pillow", "version": build.PILLOW_VERSION},
+        {"name": "Pillow", "version": pillow.VERSION},
         {"name": "PyJWT", "version": "2.15.1"},
         *({"name": k, "version": v} for k, v in JSON_RUNTIME.items()),
     ]
@@ -35,6 +36,7 @@ def _report(inventory):
 def provenance(tmp_path, monkeypatch):
     # This minimal fixture exercises HA wheel integrity in isolation.
     monkeypatch.setattr(build.json_backport, "verified_payload", lambda directory: {})
+    monkeypatch.setattr(pillow, "verified_payload", lambda directory: {})
     wheel = tmp_path / f"homeassistant-{build.LOCAL_VERSION}-py3-none-any.whl"
     metadata = (
         "Metadata-Version: 2.4\nName: homeassistant\n"
@@ -142,6 +144,7 @@ def test_provenance_rejects_wheel_path_traversal(provenance):
     {"name": "PyJWT", "version": "2.15.1+unreviewed"},
     {"name": "private-package", "version": "1.0+unreviewed"},
     {"name": "homeassistant", "version": "2026.10.4+unreviewed"},
+    {"name": "Pillow", "version": "13.0.0+unreviewed"},
 ])
 def test_only_the_reviewed_local_identity_can_receive_base_coverage(extra):
     rows = [row for row in _inventory() if row["name"].lower() != extra["name"].lower()] + [extra]
@@ -207,8 +210,8 @@ def test_audit_requires_successful_service_exit_even_with_an_empty_vulnerability
         audit.verify_audit_report(_report(expected), expected, returncode=1)
 
 
-@pytest.mark.parametrize("upstream_vulnerable", [False, True])
-def test_both_actual_local_and_public_base_audits_are_required(tmp_path, monkeypatch, upstream_vulnerable):
+@pytest.mark.parametrize("affected", [set(), {"osv"}, {"pypi"}, {"osv", "pypi"}])
+def test_both_actual_local_and_public_base_audits_are_required(tmp_path, monkeypatch, affected):
     installed = audit.dependency_inventory(_inventory())
     monkeypatch.setattr(audit, "verified_provenance", lambda path: ({"verified": True}, {"one-file": "digest"}))
     monkeypatch.setattr(audit, "collect_runtime", lambda python, manifest: ({"distributions": _inventory()}, installed))
@@ -224,23 +227,201 @@ def test_both_actual_local_and_public_base_audits_are_required(tmp_path, monkeyp
         calls.append((service, actual))
         report = _report(actual)
         returncode = 0
-        if service == "pypi" and upstream_vulnerable:
-            report["dependencies"][0]["vulns"] = [{"id": "affected-public-base-boundary"}]
+        if service in affected:
+            row = next(row for row in report["dependencies"] if row["name"] == "pillow")
+            row["vulns"] = [{"id": "GHSA-rr9w-vmjp-9cg9"}]
             returncode = 1
         Path(command[command.index("-o") + 1]).write_text(json.dumps(report))
         return subprocess.CompletedProcess(command, returncode, stdout="", stderr="")
 
     monkeypatch.setattr(audit.subprocess, "run", run)
     output_dir = tmp_path / "audit"
-    if upstream_vulnerable:
+    if affected:
         with pytest.raises(audit.AuditError, match="Known vulnerabilities"):
             audit.audit_runtime(sys.executable, sys.executable, tmp_path / "provenance.json", output_dir)
     else:
         summary = audit.audit_runtime(sys.executable, sys.executable, tmp_path / "provenance.json", output_dir)
         assert summary["status"] == "passed"
-    assert calls == [("osv", installed), ("pypi", {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES})]
+    public = {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES, "pillow": pillow.BASE}
+    assert calls == [("osv", installed), ("pypi", public)]
     summary = json.loads((output_dir / "summary.json").read_text())
-    assert summary["status"] == ("failed" if upstream_vulnerable else "passed")
+    assert summary["status"] == ("failed" if affected else "passed")
+    for name, service, packages in (("actual_osv", "osv", installed), ("upstream_pypi", "pypi", public)):
+        assert summary[name]["packages"] == len(packages)
+        assert summary[name]["skipped"] == 0
+        assert summary[name]["vulnerabilities"] == int(service in affected)
+        if service in affected:
+            assert "GHSA-rr9w-vmjp-9cg9" in str(summary[name]["findings"])
+
+
+@pytest.fixture
+def imagemath_audit(tmp_path, monkeypatch):
+    """Run the real audit decision with simulated scanners and a separate HA runtime."""
+    installed = audit.dependency_inventory(_inventory())
+    manifest = {pillow.NATIVE: "a" * 64}
+    monkeypatch.setattr(audit, "verified_provenance", lambda path: ({}, manifest))
+    monkeypatch.setattr(audit, "collect_runtime", lambda python, files: ({}, installed))
+    (tmp_path / pillow.WHEEL).write_bytes(b"verified wheel")
+    receipt = {
+        "version": pillow.VERSION, "base": pillow.BASE, "upstream_fix": pillow.COMMIT,
+        "patch_sha256": pillow.PATCH_SHA, "source_before": pillow.PRISTINE_SHA,
+        "source_after": pillow.PATCHED_SHA, "extension": pillow.NATIVE,
+        "extension_sha256": manifest[pillow.NATIVE], "wheel": pillow.WHEEL,
+        "wheel_sha256": build.file_sha256(tmp_path / pillow.WHEEL),
+        "inputs": {name: digest for name, (_, digest, _) in pillow.INPUTS.items()},
+    }
+    (tmp_path / "pillow-provenance.json").write_text(json.dumps(receipt))
+    junit = '<testsuites><testsuite tests="26" skipped="0" failures="0" errors="0">'
+    junit += "".join(f'<testcase name="{name}"/>' for name in sorted(pillow.REGRESSION_CASES))
+    junit += "</testsuite></testsuites>"
+    public = {"homeassistant": build.BASE_VERSION, **build.json_backport.BASES, "pillow": pillow.BASE}
+    reports = {"osv": _report(installed), "pypi": _report(public)}
+    reports["pypi"]["dependencies"][-1]["vulns"] = [{
+        "id": "CVE-2026-137940", "aliases": ["GHSA-rr9w-vmjp-9cg9"],
+        "fix_versions": [], "description": "ImageMath",
+    }]
+    codes = {"osv": 0, "pypi": 1}
+    evidence = {"build": receipt, "junit": junit}
+    calls = []
+
+    def run(command, **kwargs):
+        if command[0] == "ha-python":
+            assert command[1:3] == ["-I", str(Path(pillow.__file__).resolve())]
+            assert "--verify-installed" in command and kwargs["check"] and kwargs["timeout"] > 0
+            assert Path(command[command.index("--output-dir") + 1]) == tmp_path.resolve()
+            output = Path(command[command.index("--audit-evidence") + 1])
+            assert not output.exists() and output.parent != tmp_path
+            calls.append("verify")
+            if codes.get("verify"):
+                raise subprocess.CalledProcessError(codes["verify"], command)
+            if evidence:
+                output.write_text(json.dumps(evidence))
+            return subprocess.CompletedProcess(command, 0)
+        assert command[:4] == ["audit-python", "-I", "-m", "pip_audit"]
+        service = command[command.index("--vulnerability-service") + 1]
+        calls.append(service)
+        Path(command[command.index("-o") + 1]).write_text(json.dumps(reports[service]))
+        return subprocess.CompletedProcess(command, codes[service], stdout="", stderr="")
+
+    monkeypatch.setattr(audit.subprocess, "run", run)
+
+    def check():
+        return audit.audit_runtime("ha-python", "audit-python", tmp_path / "provenance.json", tmp_path / "audit")
+
+    return check, reports, codes, evidence, calls
+
+
+def test_imagemath_requires_fresh_proof_and_preserves_raw_finding(imagemath_audit, tmp_path):
+    check, reports, codes, _, calls = imagemath_audit
+    summary = check()
+    assert calls == ["osv", "pypi", "verify"]
+    assert summary["status"] == "passed"
+    assert summary["actual_osv"]["vulnerabilities"] == 0
+    assert summary["upstream_pypi"] == {
+        "packages": 4, "vulnerabilities": 1, "skipped": 0,
+        "findings": ["pillow==13.0.0 CVE-2026-137940"], "exit_code": 1,
+    }
+    fixed = summary["fixed_in_runtime"]
+    assert fixed["id"] == "CVE-2026-137940" and fixed["version"] == pillow.VERSION
+    assert fixed["upstream_fix"] == pillow.COMMIT and fixed["regressions"] == 26
+    assert fixed["extension_sha256"] == "a" * 64
+    assert json.loads((tmp_path / "audit/upstream-pypi-audit.json").read_text()) == reports["pypi"]
+    codes["verify"] = 1
+    with pytest.raises(audit.AuditError):
+        check()
+    assert calls == ["osv", "pypi", "verify"] * 2
+    failed = json.loads((tmp_path / "audit/summary.json").read_text())
+    assert failed["status"] == "failed" and "fixed_in_runtime" not in failed
+    assert failed["upstream_pypi"] == summary["upstream_pypi"]
+
+
+@pytest.mark.parametrize("change", [
+    "id", "missing_alias", "alias", "extra_alias", "official_fix", "missing_fixes",
+    "additional", "duplicate", "other_package", "osv_finding", "osv_error", "bad_status",
+    "clean_status", "coverage", "skipped", "unexpected_fix", "report_error",
+])
+def test_backport_does_not_clear_other_findings_or_scanner_errors(imagemath_audit, change):
+    check, reports, codes, _, calls = imagemath_audit
+    rows = reports["pypi"]["dependencies"]
+    issues = rows[-1]["vulns"]
+    issue = issues[0]
+    if change == "id":
+        issue["id"] = "CVE-2026-0000"
+    elif change == "missing_alias":
+        del issue["aliases"]
+    elif change == "alias":
+        issue["aliases"] = ["different"]
+    elif change == "extra_alias":
+        issue["aliases"].append("another")
+    elif change == "official_fix":
+        issue["fix_versions"] = ["13.0.1"]
+    elif change == "missing_fixes":
+        del issue["fix_versions"]
+    elif change == "additional":
+        rows[0]["vulns"].append({"id": "OTHER"})
+    elif change == "duplicate":
+        issues.append(issue)
+    elif change == "other_package":
+        rows[0]["vulns"].append(issues.pop())
+    elif change == "osv_finding":
+        next(row for row in reports["osv"]["dependencies"] if row["name"] == "pillow")["vulns"] = issues
+        codes["osv"] = 1
+    elif change == "osv_error":
+        codes["osv"] = 2
+    elif change == "bad_status":
+        codes["pypi"] = 2
+    elif change == "clean_status":
+        codes["pypi"] = 0
+    elif change == "coverage":
+        rows.pop(0)
+    elif change == "skipped":
+        rows[0]["skip_reason"] = "not found"
+    elif change == "unexpected_fix":
+        reports["pypi"]["fixes"].append({"name": "pillow"})
+    else:
+        reports["pypi"]["error"] = "service unavailable"
+    with pytest.raises(audit.AuditError):
+        check()
+    assert calls == ["osv", "pypi"]
+
+
+@pytest.mark.parametrize("change", [
+    "missing", "version", "base", "upstream_fix", "patch_sha256", "source_before", "source_after",
+    "extension_sha256", "wheel_sha256", "inputs", "failed_case", "missing_case", "stale_receipt",
+    pillow.UPSTREAM, pillow.SOURCE, pillow.REGRESSION,
+])
+def test_backport_fails_closed_without_matching_rebuild_and_regressions(imagemath_audit, tmp_path, monkeypatch, change):
+    check, _, _, evidence, calls = imagemath_audit
+    if change == "missing":
+        evidence.clear()
+    elif change == "failed_case":
+        evidence["junit"] = evidence["junit"].replace("/>", "><failure/></testcase>", 1)
+    elif change == "missing_case":
+        evidence["junit"] = evidence["junit"].replace("test_binary_int32_min", "unrelated")
+    elif change == "stale_receipt":
+        (tmp_path / "pillow-provenance.json").write_text("{}")
+    elif change in pillow.INPUTS:
+        url, _, size = pillow.INPUTS[change]
+        monkeypatch.setitem(pillow.INPUTS, change, (url, "0" * 64, size))
+        evidence["build"]["inputs"][change] = "0" * 64
+        (tmp_path / "pillow-provenance.json").write_text(json.dumps(evidence["build"]))
+    else:
+        evidence["build"][change] = "unverified"
+        # A matching adjacent receipt alone cannot establish the approved build.
+        (tmp_path / "pillow-provenance.json").write_text(json.dumps(evidence["build"]))
+    with pytest.raises(audit.AuditError):
+        check()
+    assert calls == ["osv", "pypi", "verify"]
+    assert json.loads((tmp_path / "audit/summary.json").read_text())["status"] == "failed"
+
+
+@pytest.mark.parametrize("value", [None, pillow.BASE, "13.1.0", "13.0.0+spoof"])
+def test_rejects_missing_or_substituted_pillow(value):
+    rows = [row for row in _inventory() if row["name"] != "Pillow"]
+    if value is not None:
+        rows.append({"name": "Pillow", "version": value})
+    with pytest.raises(audit.AuditError):
+        audit.dependency_inventory(rows)
 
 
 @pytest.mark.parametrize("tamper", [False, True])
@@ -256,9 +437,9 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
             target = purelib / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.read(name))
-    pillow = purelib / f"pillow-{build.PILLOW_VERSION}.dist-info"
-    pillow.mkdir()
-    (pillow / "METADATA").write_text(f"Name: Pillow\nVersion: {build.PILLOW_VERSION}\n")
+    info = purelib / f"pillow-{pillow.VERSION}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(f"Name: Pillow\nVersion: {pillow.VERSION}\n")
     for package, version in JSON_RUNTIME.items():
         info = purelib / f"{package.replace('-', '_')}-{version}.dist-info"
         info.mkdir()
@@ -271,7 +452,7 @@ def test_real_runtime_inventory_checks_installed_files_before_import(provenance,
         assert not marker.exists()
     else:
         runtime, inventory = audit.collect_runtime(str(python), manifest)
-        assert inventory == {"homeassistant": build.LOCAL_VERSION, "pillow": build.PILLOW_VERSION, **JSON_RUNTIME}
+        assert inventory == {"homeassistant": build.LOCAL_VERSION, "pillow": pillow.VERSION, **JSON_RUNTIME}
         assert runtime["verified_wheel_files"] == len(manifest)
 
 

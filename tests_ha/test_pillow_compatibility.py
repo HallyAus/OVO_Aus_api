@@ -8,12 +8,20 @@ from awesomeversion import AwesomeVersion, AwesomeVersionStrategy
 from homeassistant import const as ha_const
 from homeassistant.components.image_upload import _generate_thumbnail_if_file_does_not_exist
 from homeassistant.util.pil import draw_box
-from packaging.version import Version
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageMath
 
 
 def test_runtime_loads_the_patched_pillow_version():
-    assert Version(version("Pillow")) >= Version("13.0.0")
+    assert version("Pillow") == "13.0.0+ovo.imagemath1"
+    assert Image.__version__ == "13.0.0"  # Matches the unchanged native imaging core.
+
+
+def test_integer_image_arithmetic_still_works():
+    pixels = Image.new("I", (2, 1))
+    pixels.putdata([17, 23])
+    result = ImageMath.lambda_eval(lambda values: values["pixels"] % 5, pixels=pixels)
+    assert result.getpixel((0, 0)) == 2
+    assert result.getpixel((1, 0)) == 3
 
 
 def test_backport_identity_preserves_home_assistant_version_comparisons():

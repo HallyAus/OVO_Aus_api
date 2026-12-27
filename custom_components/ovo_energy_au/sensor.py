@@ -622,8 +622,9 @@ class OVOHealthSensor(OVOBaseSensor):
                 attrs["usage_data_delay_days"] = delay_days
                 attrs["usage_data_stale"] = delay_days is not None and delay_days > 2
 
-        if self.coordinator.last_update_success_time:
-            attrs["last_successful_update"] = self.coordinator.last_update_success_time.isoformat()
+        interval_success = getattr(self.coordinator, "interval_last_success_time", None)
+        if isinstance(interval_success, dt.datetime):
+            attrs["last_successful_update"] = interval_success.isoformat()
 
         return attrs
 

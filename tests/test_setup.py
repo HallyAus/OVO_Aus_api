@@ -93,17 +93,21 @@ async def test_setup_entry_uses_runtime_data_and_options_override():
 @pytest.mark.asyncio
 async def test_integration_service_refreshes_loaded_runtime_coordinators():
     coordinator = MagicMock()
-    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_refresh = AsyncMock()
+    second = MagicMock(async_refresh=AsyncMock())
     entry = SimpleNamespace(runtime_data=coordinator)
     hass = MagicMock()
-    hass.config_entries.async_entries.return_value = [entry]
+    hass.config_entries.async_entries.return_value = [
+        entry, SimpleNamespace(), SimpleNamespace(runtime_data=second, pref_disable_polling=True)
+    ]
 
     assert await async_setup(hass, {}) is True
 
     domain, service, handler = hass.services.async_register.call_args.args
     assert (domain, service) == (DOMAIN, "refresh_data")
     await handler(MagicMock())
-    coordinator.async_request_refresh.assert_awaited_once()
+    coordinator.async_refresh.assert_awaited_once()
+    second.async_refresh.assert_awaited_once()
 
 
 @pytest.mark.asyncio

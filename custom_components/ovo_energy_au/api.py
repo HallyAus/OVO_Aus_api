@@ -751,12 +751,14 @@ class OVOEnergyAUApiClient:
                 (
                     item
                     for item in accounts
-                    if str(item.get("id")) == str(account_id)
+                    if isinstance(item, dict)
+                    and not item.get("closed", False)
+                    and str(item.get("id")) == str(account_id)
                 ),
                 None,
             )
             customer_id = account.get("customerId") if account else None
-        if not isinstance(customer_id, str) or not customer_id:
+        if not isinstance(customer_id, str) or not customer_id.strip():
             raise OVOEnergyAUApiClientError(
                 "Vehicle data requires an OVO customer identifier"
             )
