@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from math import isfinite
 
 from homeassistant.util import dt as dt_util
@@ -437,7 +437,9 @@ def _find_peak_window(timeline: list[dict]) -> dict | None:
     hourly_totals = {}
     for entry in timeline:
         ts = entry["timestamp"]
-        hour_key = ts.strftime("%Y-%m-%d %H")
+        # Local clock labels can repeat or skip an hour. Compare instants
+        # in UTC while keeping the original Sydney labels for display.
+        hour_key = ts.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
         if hour_key not in hourly_totals:
             hourly_totals[hour_key] = {
                 "timestamp": ts.replace(minute=0, second=0, microsecond=0),
@@ -446,7 +448,7 @@ def _find_peak_window(timeline: list[dict]) -> dict | None:
             }
         hourly_totals[hour_key]["consumption"] += entry["consumption"]
 
-    sorted_hours = sorted(hourly_totals.values(), key=lambda x: x["timestamp"])
+    sorted_hours = sorted(hourly_totals)
 
     if len(sorted_hours) < 4:
         return None
@@ -454,10 +456,10 @@ def _find_peak_window(timeline: list[dict]) -> dict | None:
     max_consumption = 0
     peak_window = None
     for i in range(len(sorted_hours) - 3):
-        window = sorted_hours[i:i + 4]
         # Skip windows spanning data gaps — they aren't a real 4-hour block
-        if window[3]["timestamp"] - window[0]["timestamp"] != timedelta(hours=3):
+        if sorted_hours[i + 3] - sorted_hours[i] != timedelta(hours=3):
             continue
+        window = [hourly_totals[key] for key in sorted_hours[i:i + 4]]
         total = sum(h["consumption"] for h in window)
         if total > max_consumption:
             max_consumption = total
