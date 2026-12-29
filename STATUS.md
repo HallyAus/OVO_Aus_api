@@ -2,6 +2,13 @@
 
 Volatile project state for coding agents and maintainers. Update this file when release/runtime/CI truth changes. Do not put permanent engineering rules here; those belong in `AGENTS.md`. Historical incidents belong in `LEARNINGS.md`.
 
+## 30 December 2026 Sydney
+
+Version 4.13.4 is prepared for review. It corrects the four-hour peak
+across Sydney clock changes and honours GraphQL request cooldowns.
+See the [release notes](docs/releases/v4.13.4.md). The release and
+dependency audit requirements remain in effect.
+
 ## 28 December 2026 Sydney
 
 The dependency audit for [PR #118](https://github.com/HallyAus/OVO_Aus_api/pull/118)

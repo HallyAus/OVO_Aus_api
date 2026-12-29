@@ -12,6 +12,8 @@ import re
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
+from email.utils import parsedate_to_datetime
+from math import ceil
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -62,6 +64,28 @@ class OVOEnergyAUApiClientCommunicationError(OVOEnergyAUApiClientError):
     """Communication error."""
 
 
+class OVOEnergyAUApiRateLimited(OVOEnergyAUApiClientCommunicationError):
+    """A temporary GraphQL request limit for this client."""
+
+    def __init__(self, retry_after: int) -> None:
+        super().__init__("OVO requested a pause")
+        self.retry_after = retry_after
+
+
+def _retry_seconds(value: str | None) -> int:
+    """Accept delta seconds or an HTTP date, with a bounded fallback."""
+    raw = (value or "").strip()
+    if raw.isascii() and raw.isdecimal() and len(raw) <= 10:
+        return min(max(int(raw), 1), 86400)
+    if raw and len(raw) <= 128:
+        try:
+            delay = (parsedate_to_datetime(raw) - datetime.now(UTC)).total_seconds()
+            return min(max(ceil(delay), 1), 86400)
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return 300
+
+
 class OVOEnergyAUApiClient:
     """API client for OVO Energy Australia."""
 
@@ -83,6 +107,7 @@ class OVOEnergyAUApiClient:
         self._refresh_lock = asyncio.Lock()
         self._last_request_time: float | None = None
         self._rate_limit_lock = asyncio.Lock()
+        self._graphql_retry_at = 0.0
         self._vehicle_client = OVOVehicleApiClient(session, self._rate_limit)
 
     # ─── Token management ────────────────────────────────────────────
@@ -514,8 +539,16 @@ class OVOEnergyAUApiClient:
             OVOEnergyAUApiClientCommunicationError: On network failures
             OVOEnergyAUApiClientError: On GraphQL errors
         """
+        # Optional sources can fail independently. Avoid issuing more GraphQL
+        # requests in this poll or during an early manual refresh.
+        remaining = self._graphql_retry_at - time.monotonic()
+        if remaining > 0:
+            raise OVOEnergyAUApiRateLimited(ceil(remaining))
         await self._ensure_authenticated()
         await self._rate_limit()
+        remaining = self._graphql_retry_at - time.monotonic()
+        if remaining > 0:
+            raise OVOEnergyAUApiRateLimited(ceil(remaining))
 
         payload = {
             "operationName": operation_name,
@@ -534,6 +567,10 @@ class OVOEnergyAUApiClient:
             ) as response:
                 if 300 <= response.status < 400:
                     raise OVOEnergyAUApiClientCommunicationError("Unexpected redirect from OVO API")
+                if response.status == 429:
+                    delay = _retry_seconds(response.headers.get("Retry-After"))
+                    self._graphql_retry_at = max(self._graphql_retry_at, time.monotonic() + delay)
+                    raise OVOEnergyAUApiRateLimited(delay)
                 response.raise_for_status()
 
                 content_type = response.headers.get("Content-Type", "")
