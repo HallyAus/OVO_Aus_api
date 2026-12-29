@@ -86,7 +86,10 @@ class _TimestampDataUpdateCoordinator(_DataUpdateCoordinator):
 
 class _UpdateFailed(Exception):
     """Stub for UpdateFailed."""
-    pass
+
+    def __init__(self, *args, retry_after=None):
+        super().__init__(*args)
+        self.retry_after = retry_after
 
 coordinator_mod = types.ModuleType("homeassistant.helpers.update_coordinator")
 coordinator_mod.CoordinatorEntity = _CoordinatorEntity

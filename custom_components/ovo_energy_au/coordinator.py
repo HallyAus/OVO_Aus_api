@@ -26,6 +26,7 @@ from .api import (
     OVOEnergyAUApiClientAuthenticationError,
     OVOEnergyAUApiClientCommunicationError,
     OVOEnergyAUApiClientError,
+    OVOEnergyAUApiRateLimited,
 )
 from .const import (
     ACCOUNT_UPDATE_INTERVAL,
@@ -563,6 +564,8 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
 
         except OVOEnergyAUApiClientAuthenticationError:
             raise ConfigEntryAuthFailed("OVO authentication was rejected") from None
+        except OVOEnergyAUApiRateLimited as err:
+            raise UpdateFailed("OVO rate limit reached", retry_after=err.retry_after) from None
         except OVOEnergyAUApiClientCommunicationError:
             raise UpdateFailed("Communication error contacting OVO") from None
         except OVOEnergyAUApiClientError:
