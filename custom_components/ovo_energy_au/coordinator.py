@@ -163,20 +163,14 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
         self._force_next_refresh = True
         await super().async_refresh()
 
-    async def _fetch_source(
+    def _get_cached(
         self,
         name: str,
-        fetch: Callable[[], Awaitable[dict]],
         interval: timedelta = ACCOUNT_UPDATE_INTERVAL,
         *,
         query_date: date | None = None,
-    ) -> _Snapshot:
-        """Return a still-valid cached snapshot or fetch and validate a fresh one.
-
-        Leaves ``self._sources`` untouched so a primary failure cannot corrupt
-        cached state for other sources. Callers pop stale entries and commit
-        validated snapshots once the primary source succeeds.
-        """
+    ) -> _Snapshot | None:
+        """Return a still-valid cached snapshot without mutating ``self._sources``."""
         cached = self._sources.get(name)
         if (
             cached is not None
@@ -184,6 +178,16 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
             and _within_interval(cached.fetched_at, interval)
         ):
             return cached
+        return None
+
+    async def _fetch_fresh(
+        self,
+        name: str,
+        fetch: Callable[[], Awaitable[dict]],
+        *,
+        query_date: date | None = None,
+    ) -> _Snapshot:
+        """Fetch and validate a fresh source snapshot without mutating ``self._sources``."""
         data = await fetch()
         if data is None and name == "hourly":
             data = {}  # A null hourly response has the same stale fallback as an empty list.
@@ -214,20 +218,30 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 }
         raise OVOEnergyAUApiClientError("Active account unavailable")
 
-    async def _fetch_vehicles(
+    def _get_cached_vehicles(
         self, customer_id: str | None
-    ) -> tuple[list[dict], tuple[str, datetime] | None]:
-        """Back off only after confirmed absence for this account and customer."""
+    ) -> tuple[list[dict], tuple[str, datetime] | None] | None:
+        """Return a still-valid confirmed-empty vehicle discovery result, if any."""
         previous = self._no_vehicle
-        if not isinstance(customer_id, str) or not customer_id.strip():
-            raise OVOVehicleCommunicationError("Vehicle account unavailable")
         if (
-            not self.known_vehicle_ids
+            isinstance(customer_id, str)
+            and customer_id.strip()
+            and not self.known_vehicle_ids
             and previous is not None
             and previous[0] == customer_id
             and _within_interval(previous[1], VEHICLE_DISCOVERY_INTERVAL)
         ):
             return [], previous
+        return None
+
+    async def _fetch_vehicles(
+        self, customer_id: str | None
+    ) -> tuple[list[dict], tuple[str, datetime] | None]:
+        """Back off only after confirmed absence for this account and customer."""
+        if not isinstance(customer_id, str) or not customer_id.strip():
+            raise OVOVehicleCommunicationError("Vehicle account unavailable")
+        if (cached := self._get_cached_vehicles(customer_id)) is not None:
+            return cached
         vehicles = await self.client.get_vehicle_data(self.account_id, customer_id)
         if not isinstance(vehicles, list) or any(
             not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]
@@ -249,7 +263,7 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
     ]:
         """Fetch account metadata, then immediately probe vehicle data."""
         try:
-            contact = await self._fetch_source("account", self._get_account)
+            contact = await self._fetch_fresh("account", self._get_account)
         except Exception as err:
             return err, OVOVehicleCommunicationError("Vehicle account unavailable")
         customer_id = contact.data.get("customerId")
@@ -279,93 +293,163 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
             query_end = now.strftime("%Y-%m-%d")
             window_end = now.date()
 
-            # Fetch all due independent sources concurrently. Vehicle discovery
-            # chains directly off account metadata so Kaluza/Firestore requests
+            # Resolve still-valid cached snapshots synchronously so fully-cached
+            # 5-minute ticks do not allocate asyncio tasks or yield needlessly.
+            missing_source = OVOEnergyAUApiClientError("Source not fetched")
+            cached_interval = self._get_cached("interval", USAGE_UPDATE_INTERVAL)
+            cached_agreements = self._get_cached(
+                "product_agreements", ACCOUNT_UPDATE_INTERVAL
+            )
+            cached_hourly = self._get_cached(
+                "hourly", USAGE_UPDATE_INTERVAL, query_date=window_end
+            )
+            cached_statements = self._get_cached("statements", ACCOUNT_UPDATE_INTERVAL)
+            cached_extras = self._get_cached("extras", ACCOUNT_UPDATE_INTERVAL)
+            cached_contact = self._get_cached("account", ACCOUNT_UPDATE_INTERVAL)
+            cached_vehicles = (
+                self._get_cached_vehicles(cached_contact.data.get("customerId"))
+                if cached_contact is not None
+                else None
+            )
+            cached_billing = self._get_cached("billing", ACCOUNT_UPDATE_INTERVAL)
+            cached_usage = self._get_cached("usage_info", ACCOUNT_UPDATE_INTERVAL)
+
+            interval_result: _Snapshot | Exception = (
+                cached_interval if cached_interval is not None else missing_source
+            )
+            agreements_result: _Snapshot | Exception = (
+                cached_agreements if cached_agreements is not None else missing_source
+            )
+            hourly_result: _Snapshot | Exception = (
+                cached_hourly if cached_hourly is not None else missing_source
+            )
+            statements_result: _Snapshot | Exception = (
+                cached_statements if cached_statements is not None else missing_source
+            )
+            extras_result: _Snapshot | Exception = (
+                cached_extras if cached_extras is not None else missing_source
+            )
+            contact_result: _Snapshot | Exception = (
+                cached_contact if cached_contact is not None else missing_source
+            )
+            vehicles_result: (
+                tuple[list[dict], tuple[str, datetime] | None] | Exception
+            ) = (
+                cached_vehicles
+                if cached_vehicles is not None
+                else OVOVehicleCommunicationError("Vehicle account unavailable")
+            )
+            billing_result: _Snapshot | Exception = (
+                cached_billing if cached_billing is not None else missing_source
+            )
+            usage_result: _Snapshot | Exception = (
+                cached_usage if cached_usage is not None else missing_source
+            )
+
+            # Fetch only due sources concurrently. Vehicle discovery chains
+            # directly off account metadata so Kaluza/Firestore requests
             # overlap with the remaining MyOVO GraphQL queries.
-            interval_task = asyncio.create_task(
-                _capture(
-                    self._fetch_source(
+            pending: list[Awaitable[None]] = []
+
+            async def run_interval() -> None:
+                nonlocal interval_result
+                interval_result = await _capture(
+                    self._fetch_fresh(
                         "interval",
                         lambda: self.client.get_interval_data(self.account_id),
-                        USAGE_UPDATE_INTERVAL,
                     )
                 )
-            )
-            agreements_task = asyncio.create_task(
-                _capture(
-                    self._fetch_source(
+
+            async def run_agreements() -> None:
+                nonlocal agreements_result
+                agreements_result = await _capture(
+                    self._fetch_fresh(
                         "product_agreements",
                         lambda: self.client.get_product_agreements(self.account_id),
                     )
                 )
-            )
-            hourly_task = asyncio.create_task(
-                _capture(
-                    self._fetch_source(
+
+            async def run_hourly() -> None:
+                nonlocal hourly_result
+                hourly_result = await _capture(
+                    self._fetch_fresh(
                         "hourly",
                         lambda: self.client.get_hourly_data(
                             self.account_id, query_start, query_end
                         ),
-                        USAGE_UPDATE_INTERVAL,
                         query_date=window_end,
                     )
                 )
-            )
-            statements_task = asyncio.create_task(
-                _capture(
-                    self._fetch_source(
+
+            async def run_statements() -> None:
+                nonlocal statements_result
+                statements_result = await _capture(
+                    self._fetch_fresh(
                         "statements",
                         lambda: self.client.get_statements(self.account_id),
                     )
                 )
-            )
-            extras_task = asyncio.create_task(
-                _capture(
-                    self._fetch_source(
+
+            async def run_extras() -> None:
+                nonlocal extras_result
+                extras_result = await _capture(
+                    self._fetch_fresh(
                         "extras",
                         lambda: self.client.get_account_extras(self.account_id),
                     )
                 )
-            )
-            account_vehicles_task = asyncio.create_task(
-                self._fetch_account_and_vehicles()
-            )
-            billing_task = asyncio.create_task(
-                _capture(
-                    self._fetch_source(
+
+            async def run_account_and_vehicles() -> None:
+                nonlocal contact_result, vehicles_result
+                contact_result, vehicles_result = (
+                    await self._fetch_account_and_vehicles()
+                )
+
+            async def run_vehicles(customer_id: str | None) -> None:
+                nonlocal vehicles_result
+                vehicles_result = await _capture(self._fetch_vehicles(customer_id))
+
+            async def run_billing() -> None:
+                nonlocal billing_result
+                billing_result = await _capture(
+                    self._fetch_fresh(
                         "billing",
                         lambda: self.client.get_billing_overview(self.account_id),
                     )
                 )
-            )
-            usage_task = asyncio.create_task(
-                _capture(
-                    self._fetch_source(
+
+            async def run_usage() -> None:
+                nonlocal usage_result
+                usage_result = await _capture(
+                    self._fetch_fresh(
                         "usage_info",
                         lambda: self.client.get_usage_info(self.account_id),
                     )
                 )
-            )
 
-            await asyncio.gather(
-                interval_task,
-                agreements_task,
-                hourly_task,
-                statements_task,
-                extras_task,
-                account_vehicles_task,
-                billing_task,
-                usage_task,
-            )
+            if cached_interval is None:
+                pending.append(run_interval())
+            if cached_agreements is None:
+                pending.append(run_agreements())
+            if cached_hourly is None:
+                pending.append(run_hourly())
+            if cached_statements is None:
+                pending.append(run_statements())
+            if cached_extras is None:
+                pending.append(run_extras())
+            if cached_contact is None:
+                pending.append(run_account_and_vehicles())
+            elif cached_vehicles is None:
+                pending.append(run_vehicles(cached_contact.data.get("customerId")))
+            if cached_billing is None:
+                pending.append(run_billing())
+            if cached_usage is None:
+                pending.append(run_usage())
 
-            interval_result = interval_task.result()
-            agreements_result = agreements_task.result()
-            hourly_result = hourly_task.result()
-            statements_result = statements_task.result()
-            extras_result = extras_task.result()
-            contact_result, vehicles_result = account_vehicles_task.result()
-            billing_result = billing_task.result()
-            usage_result = usage_task.result()
+            if len(pending) == 1:
+                await pending[0]
+            elif len(pending) > 1:
+                await asyncio.gather(*pending)
 
             for item in (
                 interval_result,

@@ -602,3 +602,77 @@ async def test_primary_failure_does_not_commit_concurrent_snapshots(advance_time
     assert coordinator._sources["hourly"].fetched_at == first_hourly_stamp
     assert coordinator._no_vehicle == first_no_vehicle
     assert "interval" not in coordinator._sources
+
+
+@pytest.mark.asyncio
+async def test_fully_cached_tick_skips_task_scheduling(advance_time):
+    """A cached 5-minute tick must not schedule asyncio.gather tasks."""
+    yesterday = (dt_util.now(AU_TIMEZONE) - timedelta(days=1)).replace(
+        hour=12, minute=0, second=0, microsecond=0
+    )
+    reading = {
+        "periodFrom": yesterday.isoformat(),
+        "consumption": 2,
+        "charge": {"type": "DEBIT", "value": 0.5},
+    }
+    client = MagicMock()
+    client.get_interval_data = AsyncMock(return_value={"daily": {"export": [reading]}})
+    client.get_product_agreements = AsyncMock(
+        return_value={
+            "productAgreements": [
+                {
+                    "product": {
+                        "displayName": "The Free 3 Plan",
+                        "standingChargeCentsPerDay": 100,
+                        "unitRatesCentsPerKWH": {"peak": 36, "offPeak": 20},
+                    }
+                }
+            ]
+        }
+    )
+    client.get_hourly_data = AsyncMock(
+        return_value={"export": [{**reading, "charge": None}]}
+    )
+    client.get_statements = AsyncMock(return_value={"statements": []})
+    client.get_account_extras = AsyncMock(
+        return_value={
+            "payments": [],
+            "raf": {"referralCode": "example", "totalEarned": 0, "referrals": []},
+        }
+    )
+    client.get_contact_info = AsyncMock(
+        return_value={
+            "accounts": [
+                {
+                    "id": "account",
+                    "customerId": "customer-1",
+                    "customerOrientatedBalance": 0,
+                    "hasSolar": False,
+                }
+            ]
+        }
+    )
+    client.get_billing_overview = AsyncMock(
+        return_value={
+            "billingInformation": {"minimumDirectDebitAmount": 25},
+            "unbilledCharges": {"billProgress": 0},
+        }
+    )
+    client.get_usage_info = AsyncMock(
+        return_value={"usageV2": {"meterType": "smart", "timezone": "Australia/Sydney"}}
+    )
+    client.get_vehicle_data = AsyncMock(return_value=[])
+
+    coordinator = OVOEnergyAUDataUpdateCoordinator(MagicMock(), client, "account")
+    await coordinator._async_update_data()
+
+    advance_time(minutes=5)
+    with patch(
+        "custom_components.ovo_energy_au.coordinator.asyncio.gather",
+        side_effect=AssertionError("Cached tick should not call asyncio.gather"),
+    ):
+        result = await coordinator._async_update_data()
+
+    assert result["failed_sources"] == []
+    assert result["vehicle_status"] == "none_found"
+
