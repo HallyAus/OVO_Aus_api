@@ -16,12 +16,18 @@ import secrets
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qs, quote, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urljoin, urlparse
 
 import aiohttp
 import jwt
 
-from .const import API_BASE_URL, AU_TIMEZONE
+from .const import (
+    API_BASE_URL,
+    AU_TIMEZONE,
+    AUTH_BASE_URL,
+    MAX_CONCURRENT_REQUESTS,
+    VEHICLE_REQUEST_TIMEOUT_SECONDS,
+)
 
 FLEX_API_BASE_URL = "https://d2v.api.aus-se1.flex.kaluza.com"
 FIRESTORE_BASE_URL = (
@@ -36,6 +42,11 @@ KALUZA_AUDIENCE = "kaluza-external-api"
 KALUZA_CONNECTION = "oea-customer-oidc"
 KALUZA_REDIRECT_URI = f"{API_BASE_URL}?login=kapi"
 KALUZA_SCOPES = ("openid", "profile", "email", "offline_access")
+
+_VEHICLE_TIMEOUT = aiohttp.ClientTimeout(
+    total=VEHICLE_REQUEST_TIMEOUT_SECONDS, connect=10
+)
+_MAX_SSO_REDIRECTS = 10
 
 RateLimiter = Callable[[], Awaitable[None]]
 
@@ -377,6 +388,7 @@ class OVOVehicleApiClient:
         ] = {}
         self._kaluza_auth_lock = asyncio.Lock()
         self._customer_by_account: dict[str, str] = {}
+        self._semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
     @staticmethod
     def _pkce_value() -> str:
@@ -413,7 +425,12 @@ class OVOVehicleApiClient:
             "refresh_token": refresh_token,
         }
         try:
-            async with self._session.post(KALUZA_TOKEN_URL, json=payload, allow_redirects=False) as response:
+            async with self._session.post(
+                KALUZA_TOKEN_URL,
+                json=payload,
+                allow_redirects=False,
+                timeout=_VEHICLE_TIMEOUT,
+            ) as response:
                 if 300 <= response.status < 400:
                     raise OVOVehicleCommunicationError("Unexpected redirect from Kaluza token endpoint")
                 if response.status in (400, 401, 403):
@@ -458,12 +475,10 @@ class OVOVehicleApiClient:
         }
         try:
             await self._rate_limiter()
-            async with self._session.get(
-                f"{KALUZA_AUTHORIZE_URL}?{urlencode(params)}",
-                allow_redirects=True,
-            ) as response:
-                response.raise_for_status()
-                query = parse_qs(urlparse(str(response.url)).query)
+            final_url = await self._follow_kaluza_authorize(
+                f"{KALUZA_AUTHORIZE_URL}?{urlencode(params)}"
+            )
+            query = parse_qs(urlparse(final_url).query)
 
             callback_state = query.get("state", [None])[0]
             if not isinstance(callback_state, str) or not hmac.compare_digest(
@@ -486,7 +501,12 @@ class OVOVehicleApiClient:
                 "redirect_uri": KALUZA_REDIRECT_URI,
                 "code_verifier": verifier,
             }
-            async with self._session.post(KALUZA_TOKEN_URL, json=payload, allow_redirects=False) as response:
+            async with self._session.post(
+                KALUZA_TOKEN_URL,
+                json=payload,
+                allow_redirects=False,
+                timeout=_VEHICLE_TIMEOUT,
+            ) as response:
                 if 300 <= response.status < 400:
                     raise OVOVehicleCommunicationError("Unexpected redirect from Kaluza token endpoint")
                 if response.status in (400, 401, 403):
@@ -537,10 +557,48 @@ class OVOVehicleApiClient:
                 self._kaluza_tokens.pop(account_id, None)
         return await self._authorize_kaluza(account_id, customer_id)
 
+    async def _follow_kaluza_authorize(self, authorize_url: str) -> str:
+        """Follow Kaluza SSO redirects and stop at the MyOVO callback URL."""
+        kaluza_url = urlparse(KALUZA_AUTH_BASE_URL)
+        auth_url = urlparse(AUTH_BASE_URL)
+        redirect_url = urlparse(KALUZA_REDIRECT_URI)
+        trusted_origins = {
+            (kaluza_url.scheme, kaluza_url.netloc),
+            (auth_url.scheme, auth_url.netloc),
+        }
+        redirect_origin = (redirect_url.scheme, redirect_url.netloc)
+
+        current_url = authorize_url
+        for _ in range(_MAX_SSO_REDIRECTS):
+            async with self._session.get(
+                current_url, allow_redirects=False, timeout=_VEHICLE_TIMEOUT
+            ) as response:
+                if 300 <= response.status < 400:
+                    location = response.headers.get("Location")
+                    if not location:
+                        raise OVOVehicleCommunicationError(
+                            "Kaluza authorization redirect had no destination"
+                        )
+                    next_url = urljoin(current_url, location)
+                    parsed = urlparse(next_url)
+                    target_origin = (parsed.scheme, parsed.netloc)
+                    if target_origin == redirect_origin:
+                        return next_url
+                    if target_origin not in trusted_origins:
+                        raise OVOVehicleCommunicationError(
+                            "Unexpected redirect during vehicle authorization"
+                        )
+                    current_url = next_url
+                    continue
+                response.raise_for_status()
+                return str(response.url)
+        raise OVOVehicleCommunicationError(
+            "Too many redirects during vehicle authorization"
+        )
+
     async def _get_json(
         self, url: str, bearer_token: str, *, optional: bool = False
     ) -> dict[str, Any]:
-        await self._rate_limiter()
         headers = {
             "accept": "application/json",
             "authorization": f"Bearer {bearer_token}",
@@ -548,20 +606,27 @@ class OVOVehicleApiClient:
             "referer": f"{API_BASE_URL}/EV",
         }
         try:
-            async with self._session.get(url, headers=headers, allow_redirects=False) as response:
-                if 300 <= response.status < 400:
-                    raise OVOVehicleCommunicationError("Unexpected redirect from vehicle API")
-                if response.status in (401, 403):
-                    raise OVOVehicleAuthenticationError(
-                        "Vehicle data authorization was rejected"
-                    )
-                if response.status == 404 and optional:
-                    return {}
-                response.raise_for_status()
-                data = await response.json()
-                if not isinstance(data, dict):
-                    raise OVOVehicleCommunicationError("Invalid vehicle API response")
-                return data
+            async with self._semaphore:
+                await self._rate_limiter()
+                async with self._session.get(
+                    url,
+                    headers=headers,
+                    allow_redirects=False,
+                    timeout=_VEHICLE_TIMEOUT,
+                ) as response:
+                    if 300 <= response.status < 400:
+                        raise OVOVehicleCommunicationError("Unexpected redirect from vehicle API")
+                    if response.status in (401, 403):
+                        raise OVOVehicleAuthenticationError(
+                            "Vehicle data authorization was rejected"
+                        )
+                    if response.status == 404 and optional:
+                        return {}
+                    response.raise_for_status()
+                    data = await response.json()
+                    if not isinstance(data, dict):
+                        raise OVOVehicleCommunicationError("Invalid vehicle API response")
+                    return data
         except OVOVehicleApiError:
             raise
         except (aiohttp.ClientError, TimeoutError, ValueError, TypeError):
@@ -610,10 +675,10 @@ class OVOVehicleApiClient:
             )
         user = quote(user_id, safe="")
         root = f"{FIRESTORE_BASE_URL}/users/{user}"
-        registration_raw = await self._get_json(
-            f"{root}/registration", token, optional=True
+        registration_raw, vehicles_raw = await asyncio.gather(
+            self._get_json(f"{root}/registration", token, optional=True),
+            self._get_json(f"{root}/vehicles", token, optional=True),
         )
-        vehicles_raw = await self._get_json(f"{root}/vehicles", token, optional=True)
 
         registrations = decode_firestore_documents(registration_raw)
         vehicles = decode_firestore_documents(vehicles_raw)
@@ -656,11 +721,33 @@ class OVOVehicleApiClient:
                 return {}
 
         month = datetime.now(AU_TIMEZONE).strftime("%Y-%m")
-        energy_raw = await read_optional(
-            f"{root}/energy_consumption_monthly_kapi/{month}/devices",
-            "monthly_energy",
-            list(issues),
-        )
+        sorted_device_ids = sorted(device_ids)
+        optional_tasks = [
+            read_optional(
+                f"{root}/energy_consumption_monthly_kapi/{month}/devices",
+                "monthly_energy",
+                list(issues),
+            )
+        ]
+        for device_id in sorted_device_ids:
+            device = quote(device_id, safe="")
+            keys = [_device_hash(account_id, device_id)]
+            optional_tasks.append(
+                read_optional(
+                    f"{FLEX_API_BASE_URL}/v1/users/{user}/devices/{device}/charge-plan",
+                    "charge_plan",
+                    keys,
+                )
+            )
+            optional_tasks.append(
+                read_optional(
+                    f"{FLEX_API_BASE_URL}/v2/users/{user}/devices/{device}/charging-times",
+                    "charging_times",
+                    keys,
+                )
+            )
+        optional_results = await asyncio.gather(*optional_tasks)
+        energy_raw = optional_results[0]
         try:
             energy = decode_firestore_documents(energy_raw)
         except (OVOVehicleCommunicationError, AttributeError, TypeError, ValueError):
@@ -669,19 +756,9 @@ class OVOVehicleApiClient:
                 failed_sections.append("monthly_energy")
         plans: dict[str, dict[str, Any]] = {}
         times: dict[str, dict[str, Any]] = {}
-        for device_id in sorted(device_ids):
-            device = quote(device_id, safe="")
-            keys = [_device_hash(account_id, device_id)]
-            plans[device_id] = await read_optional(
-                f"{FLEX_API_BASE_URL}/v1/users/{user}/devices/{device}/charge-plan",
-                "charge_plan",
-                keys,
-            )
-            times[device_id] = await read_optional(
-                f"{FLEX_API_BASE_URL}/v2/users/{user}/devices/{device}/charging-times",
-                "charging_times",
-                keys,
-            )
+        for index, device_id in enumerate(sorted_device_ids):
+            plans[device_id] = optional_results[1 + 2 * index]
+            times[device_id] = optional_results[2 + 2 * index]
 
         result = build_vehicle_data(
             account_id, registrations, vehicles, energy, plans, times

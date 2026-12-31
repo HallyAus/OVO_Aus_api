@@ -43,6 +43,9 @@ fragment UsageV2DataParts on UsageV2Data {
 }
 """
 
+# Read-only account directory. Physical supply addresses are deliberately
+# excluded: Home Assistant only uses account/customer IDs, balance, and solar
+# status, and does not need to retrieve or persist address PII.
 GET_CONTACT_INFO = """
 query GetContactInfo($input: GetContactInfoInput!) {
   GetContactInfo(input: $input) {
@@ -54,29 +57,6 @@ query GetContactInfo($input: GetContactInfoInput!) {
       closed
       system
       hasSolar
-      supplyAddress {
-        buildingName
-        buildingName2
-        lotNumber
-        flatType
-        flatNumber
-        floorType
-        floorNumber
-        houseNumber
-        houseNumber2
-        houseSuffix
-        houseSuffix2
-        streetSuffix
-        streetName
-        streetType
-        suburb
-        state
-        postcode
-        countryCode
-        country
-        addressType
-        __typename
-      }
       __typename
     }
     __typename

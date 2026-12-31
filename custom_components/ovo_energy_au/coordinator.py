@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from math import isfinite
+from typing import TypeVar
 
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
@@ -48,6 +50,15 @@ from .time_utils import parse_ovo_datetime
 from .vehicle import OVOVehicleAuthorizationUnavailable, OVOVehicleCommunicationError
 
 _LOGGER = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+
+async def _capture(coro: Awaitable[_T]) -> _T | Exception:
+    """Await a coroutine and return any Exception instead of cancelling siblings."""
+    try:
+        return await coro
+    except Exception as err:
+        return err
 
 _HOURLY_ENTRY_KEYS = (
     "solar_entries",
@@ -152,7 +163,7 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
         self._force_next_refresh = True
         await super().async_refresh()
 
-    async def _read_source(
+    async def _fetch_source(
         self,
         name: str,
         fetch: Callable[[], Awaitable[dict]],
@@ -160,12 +171,13 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
         *,
         query_date: date | None = None,
     ) -> _Snapshot:
-        """Only the caller can accept a response after source-specific validation.
+        """Return a still-valid cached snapshot or fetch and validate a fresh one.
 
-        Take the old snapshot out before processing so a failed fetch or an
-        unusable response is retried on the next tick, even after a forced read.
+        Leaves ``self._sources`` untouched so a primary failure cannot corrupt
+        cached state for other sources. Callers pop stale entries and commit
+        validated snapshots once the primary source succeeds.
         """
-        cached = self._sources.pop(name, None)
+        cached = self._sources.get(name)
         if (
             cached is not None
             and cached.query_date == query_date
@@ -202,9 +214,11 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 }
         raise OVOEnergyAUApiClientError("Active account unavailable")
 
-    async def _get_vehicles(self, customer_id: str | None) -> list[dict]:
+    async def _fetch_vehicles(
+        self, customer_id: str | None
+    ) -> tuple[list[dict], tuple[str, datetime] | None]:
         """Back off only after confirmed absence for this account and customer."""
-        previous, self._no_vehicle = self._no_vehicle, None
+        previous = self._no_vehicle
         if not isinstance(customer_id, str) or not customer_id.strip():
             raise OVOVehicleCommunicationError("Vehicle account unavailable")
         if (
@@ -213,31 +227,224 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
             and previous[0] == customer_id
             and _within_interval(previous[1], VEHICLE_DISCOVERY_INTERVAL)
         ):
-            self._no_vehicle = previous
-            return []
+            return [], previous
         vehicles = await self.client.get_vehicle_data(self.account_id, customer_id)
         if not isinstance(vehicles, list) or any(
             not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"]
             for v in vehicles
         ):
             raise OVOVehicleCommunicationError("Invalid vehicle list")
-        if not vehicles and not self.known_vehicle_ids:
-            self._no_vehicle = (customer_id, dt_util.now(AU_TIMEZONE))
-        return vehicles
+        no_vehicle = (
+            (customer_id, dt_util.now(AU_TIMEZONE))
+            if not vehicles and not self.known_vehicle_ids
+            else None
+        )
+        return vehicles, no_vehicle
+
+    async def _fetch_account_and_vehicles(
+        self,
+    ) -> tuple[
+        _Snapshot | Exception,
+        tuple[list[dict], tuple[str, datetime] | None] | Exception,
+    ]:
+        """Fetch account metadata, then immediately probe vehicle data."""
+        try:
+            contact = await self._fetch_source("account", self._get_account)
+        except Exception as err:
+            return err, OVOVehicleCommunicationError("Vehicle account unavailable")
+        customer_id = contact.data.get("customerId")
+        try:
+            vehicles_result = await self._fetch_vehicles(customer_id)
+        except Exception as err:
+            return contact, err
+        return contact, vehicles_result
 
     async def _async_update_data(self) -> dict:
-        """Refresh due sources, then derive current results on every HA tick."""
+        """Refresh due sources concurrently, then derive current results on every HA tick."""
         if self._force_next_refresh:
             self._force_next_refresh = False
             self._sources.clear()
             self._no_vehicle = None
         try:
             failed_sources: list[str] = []
-            # 1. Interval data (daily/monthly/yearly)
-            interval = await self._read_source(
-                "interval", lambda: self.client.get_interval_data(self.account_id), USAGE_UPDATE_INTERVAL
+            # An agreement can expire before its six hours are up.
+            cached_plan = self._sources.get("product_agreements")
+            if cached_plan is not None and not _usable_plan(cached_plan.data):
+                self._sources.pop("product_agreements")
+
+            # Sydney time, not HA-local: near midnight an HA instance in
+            # another timezone would otherwise request the wrong date window.
+            now = dt_util.now(AU_TIMEZONE)
+            query_start = (now - timedelta(days=8)).strftime("%Y-%m-%d")
+            query_end = now.strftime("%Y-%m-%d")
+            window_end = now.date()
+
+            # Fetch all due independent sources concurrently. Vehicle discovery
+            # chains directly off account metadata so Kaluza/Firestore requests
+            # overlap with the remaining MyOVO GraphQL queries.
+            interval_task = asyncio.create_task(
+                _capture(
+                    self._fetch_source(
+                        "interval",
+                        lambda: self.client.get_interval_data(self.account_id),
+                        USAGE_UPDATE_INTERVAL,
+                    )
+                )
             )
+            agreements_task = asyncio.create_task(
+                _capture(
+                    self._fetch_source(
+                        "product_agreements",
+                        lambda: self.client.get_product_agreements(self.account_id),
+                    )
+                )
+            )
+            hourly_task = asyncio.create_task(
+                _capture(
+                    self._fetch_source(
+                        "hourly",
+                        lambda: self.client.get_hourly_data(
+                            self.account_id, query_start, query_end
+                        ),
+                        USAGE_UPDATE_INTERVAL,
+                        query_date=window_end,
+                    )
+                )
+            )
+            statements_task = asyncio.create_task(
+                _capture(
+                    self._fetch_source(
+                        "statements",
+                        lambda: self.client.get_statements(self.account_id),
+                    )
+                )
+            )
+            extras_task = asyncio.create_task(
+                _capture(
+                    self._fetch_source(
+                        "extras",
+                        lambda: self.client.get_account_extras(self.account_id),
+                    )
+                )
+            )
+            account_vehicles_task = asyncio.create_task(
+                self._fetch_account_and_vehicles()
+            )
+            billing_task = asyncio.create_task(
+                _capture(
+                    self._fetch_source(
+                        "billing",
+                        lambda: self.client.get_billing_overview(self.account_id),
+                    )
+                )
+            )
+            usage_task = asyncio.create_task(
+                _capture(
+                    self._fetch_source(
+                        "usage_info",
+                        lambda: self.client.get_usage_info(self.account_id),
+                    )
+                )
+            )
+
+            await asyncio.gather(
+                interval_task,
+                agreements_task,
+                hourly_task,
+                statements_task,
+                extras_task,
+                account_vehicles_task,
+                billing_task,
+                usage_task,
+            )
+
+            interval_result = interval_task.result()
+            agreements_result = agreements_task.result()
+            hourly_result = hourly_task.result()
+            statements_result = statements_task.result()
+            extras_result = extras_task.result()
+            contact_result, vehicles_result = account_vehicles_task.result()
+            billing_result = billing_task.result()
+            usage_result = usage_task.result()
+
+            for item in (
+                interval_result,
+                agreements_result,
+                hourly_result,
+                statements_result,
+                extras_result,
+                contact_result,
+                vehicles_result,
+                billing_result,
+                usage_result,
+            ):
+                if isinstance(item, OVOEnergyAUApiClientAuthenticationError):
+                    raise item
+
+            # 1. Interval data (daily/monthly/yearly) — primary source.
+            if isinstance(interval_result, Exception):
+                self._sources.pop("interval", None)
+                raise interval_result
+            interval = interval_result
+            self._sources.pop("interval", None)
             interval_data = interval.data
+
+            # Validate statements before interval processing so an auto-detected
+            # billing cycle day is applied in a single pass.
+            self._sources.pop("statements", None)
+            statements_list: list[dict] = []
+            latest_bill: dict = {}
+            try:
+                if isinstance(statements_result, Exception):
+                    raise statements_result
+                bills = statements_result
+                statements = bills.data.get("statements")
+                if not isinstance(statements, list) or any(
+                    not isinstance(row, dict)
+                    or not any(
+                        parse_ovo_datetime(row.get(key))
+                        for key in ("issueDate", "periodTo", "periodFrom")
+                    )
+                    for row in statements
+                ):
+                    raise OVOEnergyAUApiClientError("Invalid statements")
+                # Newest first (by issue date, falling back to period end)
+                statements_list = sorted(
+                    statements,
+                    key=lambda s: s.get("issueDate") or s.get("periodTo") or "",
+                    reverse=True,
+                )
+                if statements_list:
+                    latest = statements_list[0]
+                    if self.auto_detect_billing_cycle and latest.get("periodFrom"):
+                        stmt_dt = parse_ovo_datetime(latest["periodFrom"])
+                        if (
+                            stmt_dt
+                            and 1 <= stmt_dt.day <= 31
+                            and stmt_dt.day != self.plan_config.billing_cycle_day
+                        ):
+                            _LOGGER.info(
+                                "Auto-detected billing cycle start day %d from latest statement",
+                                stmt_dt.day,
+                            )
+                            self.plan_config.billing_cycle_day = stmt_dt.day
+                    charges_total = ((latest.get("charges") or {}).get("total") or {})
+                    latest_bill = {
+                        "total": charges_total.get("value"),
+                        "closing_balance": (latest.get("closingBalance") or {}).get("value"),
+                        "opening_balance": (latest.get("openingBalance") or {}).get("value"),
+                        "period_from": latest.get("periodFrom"),
+                        "period_to": latest.get("periodTo"),
+                        "issue_date": latest.get("issueDate"),
+                        "download_url": latest.get("downloadUrl"),
+                    }
+                self._sources["statements"] = bills
+            except Exception as err:
+                _LOGGER.debug("Failed to fetch statements: %s", type(err).__name__)
+                failed_sources.append("statements")
+                statements_list = []
+                latest_bill = {}
+
             processed = process_interval_data(
                 interval_data, self.plan_config.billing_cycle_day
             )
@@ -254,14 +461,12 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 failed_sources.append("interval")
 
             # 2. Product agreements (plan info)
+            self._sources.pop("product_agreements", None)
+            agreements: _Snapshot | None = None
             try:
-                # An agreement can expire before its six hours are up.
-                cached_plan = self._sources.get("product_agreements")
-                if cached_plan is not None and not _usable_plan(cached_plan.data):
-                    self._sources.pop("product_agreements")
-                agreements = await self._read_source(
-                    "product_agreements", lambda: self.client.get_product_agreements(self.account_id)
-                )
+                if isinstance(agreements_result, Exception):
+                    raise agreements_result
+                agreements = agreements_result
                 processed["product_agreements"] = agreements.data
                 if self.auto_detect_plan:
                     product = get_current_product(processed)
@@ -277,8 +482,6 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 # Older pinned entries retain their original fallback values.
                 if self.auto_detect_plan or self.plan_config.rate_overrides is not None:
                     update_plan_config_rates(self.plan_config, processed)
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
             except Exception as err:
                 _LOGGER.error("Failed to fetch product agreements: %s", type(err).__name__)
                 processed["product_agreements"] = None
@@ -286,27 +489,18 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 failed_sources.append("product_agreements")
             elif get_standing_charge_cents(get_current_product(processed)) is None:
                 failed_sources.append("supply_charge")
-            elif _usable_plan(processed):
+            elif agreements is not None and _usable_plan(processed):
                 self._sources["product_agreements"] = agreements
             else:
                 failed_sources.append("product_agreements")
 
-            # 3. Hourly data - fetch last 8 days to cover all 7-day-ago sensors
+            # 3. Hourly data - last 8 days to cover all 7-day-ago sensors
             # and handle month boundaries (e.g., yesterday on the 1st).
-            # Sydney time, not HA-local: near midnight an HA instance in
-            # another timezone would otherwise request the wrong date window
-            now = dt_util.now(AU_TIMEZONE)
-            query_start = (now - timedelta(days=8)).strftime("%Y-%m-%d")
-            query_end = now.strftime("%Y-%m-%d")
-            window_end = now.date()
-
+            self._sources.pop("hourly", None)
             try:
-                hourly_source = await self._read_source(
-                    "hourly",
-                    lambda: self.client.get_hourly_data(self.account_id, query_start, query_end),
-                    USAGE_UPDATE_INTERVAL,
-                    query_date=window_end,
-                )
+                if isinstance(hourly_result, Exception):
+                    raise hourly_result
+                hourly_source = hourly_result
                 hourly = self._hourly_for_date(hourly_source.data, processed, window_end)
                 if not self._hourly_payload_is_usable(hourly):
                     if self._hourly_warning_active:
@@ -330,8 +524,6 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                     if self._hourly_warning_active:
                         _LOGGER.info("Hourly data access has recovered")
                         self._hourly_warning_active = False
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
             except Exception as err:
                 if self._hourly_warning_active:
                     _LOGGER.debug(
@@ -344,85 +536,25 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 self._hourly_warning_active = True
                 self._use_hourly_fallback(processed, "fetch_error", window_end)
 
-            # 4. Analytics insights
+            # 4. Analytics insights & bill estimate
             compute_insights(processed)
-
-            # 4b. Calculate bill estimate (rebuilt if auto-detect moves the cycle)
             self._apply_bill_estimate(processed)
 
-            # 4c. Billing statements (real bills with PDF links)
-            try:
-                bills = await self._read_source(
-                    "statements", lambda: self.client.get_statements(self.account_id)
-                )
-                statements = bills.data.get("statements")
-                if not isinstance(statements, list) or any(
-                    not isinstance(row, dict)
-                    or not any(parse_ovo_datetime(row.get(key)) for key in ("issueDate", "periodTo", "periodFrom"))
-                    for row in statements
-                ):
-                    raise OVOEnergyAUApiClientError("Invalid statements")
-                # Newest first (by issue date, falling back to period end)
-                statements = sorted(
-                    statements,
-                    key=lambda s: s.get("issueDate") or s.get("periodTo") or "",
-                    reverse=True,
-                )
-                processed["statements"] = statements
-                if statements:
-                    latest = statements[0]
-                    if self.auto_detect_billing_cycle and latest.get("periodFrom"):
-                        stmt_dt = parse_ovo_datetime(latest["periodFrom"])
-                        if (
-                            stmt_dt
-                            and 1 <= stmt_dt.day <= 31
-                            and stmt_dt.day != self.plan_config.billing_cycle_day
-                        ):
-                            _LOGGER.info(
-                                "Auto-detected billing cycle start day %d from latest statement",
-                                stmt_dt.day,
-                            )
-                            self.plan_config.billing_cycle_day = stmt_dt.day
-                            if interval_data:
-                                reprocessed = process_interval_data(
-                                    interval_data, self.plan_config.billing_cycle_day
-                                )
-                                processed.update(reprocessed)
-                                # The estimate above used the previous cycle bounds.
-                                self._apply_bill_estimate(processed)
-                    charges_total = ((latest.get("charges") or {}).get("total") or {})
-                    processed["latest_bill"] = {
-                        "total": charges_total.get("value"),
-                        "closing_balance": (latest.get("closingBalance") or {}).get("value"),
-                        "opening_balance": (latest.get("openingBalance") or {}).get("value"),
-                        "period_from": latest.get("periodFrom"),
-                        "period_to": latest.get("periodTo"),
-                        "issue_date": latest.get("issueDate"),
-                        "download_url": latest.get("downloadUrl"),
-                    }
-                else:
-                    processed["latest_bill"] = {}
-                self._sources["statements"] = bills
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
-            except Exception as err:
-                _LOGGER.debug("Failed to fetch statements: %s", type(err).__name__)
-                failed_sources.append("statements")
-                processed["statements"] = []
-                processed["latest_bill"] = {}
+            # 4c. Billing statements (already validated above)
+            processed["statements"] = statements_list
+            processed["latest_bill"] = latest_bill
 
             # 4d. Payments + refer-a-friend
-            try:
-                extras_source = await self._read_source(
-                    "extras", lambda: self.client.get_account_extras(self.account_id)
+            self._sources.pop("extras", None)
+            if isinstance(extras_result, Exception):
+                _LOGGER.debug(
+                    "Failed to fetch account extras: %s", type(extras_result).__name__
                 )
-                extras = extras_source.data
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
-            except Exception as err:
-                _LOGGER.debug("Failed to fetch account extras: %s", type(err).__name__)
                 extras_source = None
                 extras = {}
+            else:
+                extras_source = extras_result
+                extras = extras_source.data
             payments = payment_rows(extras.get("payments"))
             processed["payments_unavailable"] = payments is None
             processed["payments"] = payments or []
@@ -446,11 +578,16 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
 
             # 4e. Account metadata is also the source of the customer ID used
             # for OVO's separate, account-scoped Kaluza vehicle sign-in.
-            customer_id = None
+            self._sources.pop("account", None)
             processed["account_balance"] = None
             processed["has_solar"] = None
-            try:
-                contact = await self._read_source("account", self._get_account)
+            if isinstance(contact_result, Exception):
+                _LOGGER.debug(
+                    "Failed to fetch contact info: %s", type(contact_result).__name__
+                )
+                failed_sources.append("account")
+            else:
+                contact = contact_result
                 processed["account_balance"] = contact.data["customerOrientatedBalance"]
                 processed["has_solar"] = contact.data["hasSolar"]
                 customer_id = contact.data["customerId"]
@@ -458,20 +595,35 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                     self._sources["account"] = contact
                 else:
                     failed_sources.append("account")
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
-            except Exception as err:
-                _LOGGER.debug("Failed to fetch contact info: %s", type(err).__name__)
-                failed_sources.append("account")
-                processed["account_balance"] = None
-                processed["has_solar"] = None
 
             # 4f. Read-only Kaluza vehicle telemetry, preferences, schedules,
             # charge plan, and monthly device energy. `flex.hasOnboarded` is a
             # separate MyOVO feature flag and is not a reliable EV Control
             # indicator, so vehicle discovery must be probed independently.
-            try:
-                vehicles = await self._get_vehicles(customer_id)
+            if isinstance(vehicles_result, Exception):
+                self._no_vehicle = None
+                if not self._vehicle_warning_active:
+                    _LOGGER.warning(
+                        "Vehicle data is unavailable: %s", type(vehicles_result).__name__
+                    )
+                    self._vehicle_warning_active = True
+                else:
+                    _LOGGER.debug(
+                        "Vehicle data remains unavailable: %s",
+                        type(vehicles_result).__name__,
+                    )
+                processed["vehicles"] = []
+                processed["vehicle_status"] = "unavailable"
+                if isinstance(vehicles_result, OVOVehicleAuthorizationUnavailable):
+                    processed["vehicle_issues"] = ["authorization"]
+                elif isinstance(
+                    vehicles_result, OVOVehicleCommunicationError | TimeoutError
+                ):
+                    processed["vehicle_issues"] = ["communication"]
+                else:
+                    processed["vehicle_issues"] = ["fetch_error"]
+            else:
+                vehicles, self._no_vehicle = vehicles_result
                 found = {v["id"] for v in vehicles}
                 missing = self.known_vehicle_ids - found
                 self.known_vehicle_ids.update(found)
@@ -495,28 +647,13 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                     if self._vehicle_warning_active:
                         _LOGGER.info("Vehicle data access has recovered")
                         self._vehicle_warning_active = False
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
-            except Exception as err:
-                if not self._vehicle_warning_active:
-                    _LOGGER.warning("Vehicle data is unavailable: %s", type(err).__name__)
-                    self._vehicle_warning_active = True
-                else:
-                    _LOGGER.debug("Vehicle data remains unavailable: %s", type(err).__name__)
-                processed["vehicles"] = []
-                processed["vehicle_status"] = "unavailable"
-                if isinstance(err, OVOVehicleAuthorizationUnavailable):
-                    processed["vehicle_issues"] = ["authorization"]
-                elif isinstance(err, OVOVehicleCommunicationError | TimeoutError):
-                    processed["vehicle_issues"] = ["communication"]
-                else:
-                    processed["vehicle_issues"] = ["fetch_error"]
 
             # 4g. Direct debit + current unbilled charge summary
+            self._sources.pop("billing", None)
             try:
-                billing = await self._read_source(
-                    "billing", lambda: self.client.get_billing_overview(self.account_id)
-                )
+                if isinstance(billing_result, Exception):
+                    raise billing_result
+                billing = billing_result
                 information = billing.data.get("billingInformation")
                 charges = billing.data.get("unbilledCharges")
                 processed["billing_information"] = information if isinstance(information, dict) else {}
@@ -529,8 +666,6 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                     self._sources["billing"] = billing
                 else:
                     failed_sources.append("billing")
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
             except Exception as err:
                 _LOGGER.debug("Failed to fetch billing overview: %s", type(err).__name__)
                 failed_sources.append("billing")
@@ -538,10 +673,11 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 processed["unbilled_charges"] = {}
 
             # 5. Usage info (timezone, meter type)
+            self._sources.pop("usage_info", None)
             try:
-                usage = await self._read_source(
-                    "usage_info", lambda: self.client.get_usage_info(self.account_id)
-                )
+                if isinstance(usage_result, Exception):
+                    raise usage_result
+                usage = usage_result
                 usage_v2 = usage.data.get("usageV2")
                 if not isinstance(usage_v2, dict):
                     raise OVOEnergyAUApiClientError("Invalid usage information")
@@ -552,8 +688,6 @@ class OVOEnergyAUDataUpdateCoordinator(TimestampDataUpdateCoordinator):
                 processed["api_timezone"] = usage_v2.get("timezone")
                 processed["last_meter_read"] = last_read
                 self._sources["usage_info"] = usage
-            except OVOEnergyAUApiClientAuthenticationError:
-                raise
             except Exception as err:
                 _LOGGER.debug("Failed to fetch usage info: %s", type(err).__name__)
                 failed_sources.append("usage_info")
