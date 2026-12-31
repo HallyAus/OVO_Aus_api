@@ -13,15 +13,17 @@ import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
 import aiohttp
 import jwt
 
 from .const import (
     API_BASE_URL,
+    API_REQUEST_TIMEOUT_SECONDS,
     AUTH_BASE_URL,
     GRAPHQL_URL,
+    MAX_CONCURRENT_REQUESTS,
     MIN_REQUEST_INTERVAL_SECONDS,
     OAUTH_AUDIENCE,
     OAUTH_AUTHORIZE_URL,
@@ -48,6 +50,10 @@ from .graphql.queries import (
 from .vehicle import OVOVehicleApiClient
 
 _LOGGER = logging.getLogger(__name__)
+
+_API_TIMEOUT = aiohttp.ClientTimeout(total=API_REQUEST_TIMEOUT_SECONDS, connect=10)
+_MAX_OAUTH_REDIRECTS = 10
+_MAX_RETRY_AFTER_SECONDS = 5.0
 
 
 class OVOEnergyAUApiClientError(Exception):
@@ -83,7 +89,10 @@ class OVOEnergyAUApiClient:
         self._refresh_lock = asyncio.Lock()
         self._last_request_time: float | None = None
         self._rate_limit_lock = asyncio.Lock()
-        self._vehicle_client = OVOVehicleApiClient(session, self._rate_limit)
+        self._graphql_semaphore = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
+        self._vehicle_last_request_time: float | None = None
+        self._vehicle_rate_limit_lock = asyncio.Lock()
+        self._vehicle_client = OVOVehicleApiClient(session, self._vehicle_rate_limit)
 
     # ─── Token management ────────────────────────────────────────────
 
@@ -199,7 +208,9 @@ class OVOEnergyAUApiClient:
             }
             authorize_url = OAUTH_AUTHORIZE_URL + "?" + urlencode(authorize_params)
 
-            async with self._session.get(authorize_url, allow_redirects=False) as response:
+            async with self._session.get(
+                authorize_url, allow_redirects=False, timeout=_API_TIMEOUT
+            ) as response:
                 if response.status in [302, 303]:
                     location = response.headers.get("Location", "")
                     query_params = parse_qs(urlparse(location).query)
@@ -228,7 +239,11 @@ class OVOEnergyAUApiClient:
             }
 
             async with self._session.post(
-                OAUTH_LOGIN_URL, json=login_payload, headers=headers, allow_redirects=False
+                OAUTH_LOGIN_URL,
+                json=login_payload,
+                headers=headers,
+                allow_redirects=False,
+                timeout=_API_TIMEOUT,
             ) as response:
                 if 300 <= response.status < 400:
                     raise OVOEnergyAUApiClientCommunicationError("Unexpected redirect from OVO login endpoint")
@@ -267,26 +282,27 @@ class OVOEnergyAUApiClient:
                     "No hidden fields found in login response"
                 )
 
-            # Step 4: Submit form → get authorization code
-            async with self._session.post(
+            # Step 4: Submit form → stop at the callback redirect without
+            # downloading the MyOVO SPA HTML page.
+            redirect_url = urlparse(OAUTH_REDIRECT_URI)
+            final_url = await self._follow_oauth_callback(
                 form_action,
-                data=form_data,
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-                allow_redirects=True,
-            ) as response:
-                final_url = str(response.url)
-                query_params = parse_qs(urlparse(final_url).query)
+                form_data,
+                issuer_origin=(issuer_url.scheme, issuer_url.netloc),
+                redirect_origin=(redirect_url.scheme, redirect_url.netloc),
+            )
+            query_params = parse_qs(urlparse(final_url).query)
 
-                if "error" in query_params:
-                    raise OVOEnergyAUApiClientAuthenticationError(
-                        "OVO authentication was rejected"
-                    )
+            if "error" in query_params:
+                raise OVOEnergyAUApiClientAuthenticationError(
+                    "OVO authentication was rejected"
+                )
 
-                authorization_code = query_params.get("code", [None])[0]
-                if not authorization_code:
-                    raise OVOEnergyAUApiClientAuthenticationError(
-                        "Could not extract authorization code from callback"
-                    )
+            authorization_code = query_params.get("code", [None])[0]
+            if not authorization_code:
+                raise OVOEnergyAUApiClientAuthenticationError(
+                    "Could not extract authorization code from callback"
+                )
 
             # Step 5: Exchange code for tokens
             callback_state = query_params.get("state", [None])[0]
@@ -333,7 +349,9 @@ class OVOEnergyAUApiClient:
             "code_verifier": code_verifier,
         }
         try:
-            async with self._session.post(OAUTH_TOKEN_URL, json=data, allow_redirects=False) as response:
+            async with self._session.post(
+                OAUTH_TOKEN_URL, json=data, allow_redirects=False, timeout=_API_TIMEOUT
+            ) as response:
                 if 300 <= response.status < 400:
                     raise OVOEnergyAUApiClientCommunicationError("Unexpected redirect from OVO token endpoint")
                 response.raise_for_status()
@@ -392,7 +410,9 @@ class OVOEnergyAUApiClient:
             raise OVOEnergyAUApiClientAuthenticationError("No refresh token available")
         data = {"grant_type": "refresh_token", "client_id": OAUTH_CLIENT_ID, "refresh_token": self._refresh_token}
         try:
-            async with self._session.post(OAUTH_TOKEN_URL, json=data, allow_redirects=False) as response:
+            async with self._session.post(
+                OAUTH_TOKEN_URL, json=data, allow_redirects=False, timeout=_API_TIMEOUT
+            ) as response:
                 if 300 <= response.status < 400:
                     raise OVOEnergyAUApiClientCommunicationError("Unexpected redirect from OVO token endpoint")
                 if response.status in (401, 403):
@@ -456,14 +476,86 @@ class OVOEnergyAUApiClient:
                     "Token needs refresh but no refresh mechanism is available"
                 )
 
+    async def _follow_oauth_callback(
+        self,
+        form_action: str,
+        form_data: dict[str, str],
+        *,
+        issuer_origin: tuple[str, str],
+        redirect_origin: tuple[str, str],
+    ) -> str:
+        """Submit the Auth0 login form and stop at the callback redirect."""
+        current_url = form_action
+        method = "POST"
+        for _ in range(_MAX_OAUTH_REDIRECTS):
+            if method == "POST":
+                request = self._session.post(
+                    current_url,
+                    data=form_data,
+                    headers={"Content-Type": "application/x-www-form-urlencoded"},
+                    allow_redirects=False,
+                    timeout=_API_TIMEOUT,
+                )
+            else:
+                request = self._session.get(
+                    current_url,
+                    allow_redirects=False,
+                    timeout=_API_TIMEOUT,
+                )
+            async with request as response:
+                if 300 <= response.status < 400:
+                    location = response.headers.get("Location")
+                    if not location:
+                        raise OVOEnergyAUApiClientAuthenticationError(
+                            "OAuth redirect did not include a destination"
+                        )
+                    next_url = urljoin(current_url, location)
+                    parsed = urlparse(next_url)
+                    target_origin = (parsed.scheme, parsed.netloc)
+                    if target_origin == redirect_origin:
+                        return next_url
+                    if target_origin != issuer_origin:
+                        raise OVOEnergyAUApiClientAuthenticationError(
+                            "Unexpected OVO login redirect destination"
+                        )
+                    current_url = next_url
+                    method = "GET"
+                    continue
+                return str(response.url)
+        raise OVOEnergyAUApiClientAuthenticationError(
+            "Too many redirects during OVO authentication"
+        )
+
     async def _rate_limit(self) -> None:
-        """Apply rate limiting between API requests."""
+        """Apply rate limiting between GraphQL API requests."""
         async with self._rate_limit_lock:
             if self._last_request_time is not None:
                 elapsed = time.monotonic() - self._last_request_time
                 if elapsed < MIN_REQUEST_INTERVAL_SECONDS:
                     await asyncio.sleep(MIN_REQUEST_INTERVAL_SECONDS - elapsed)
             self._last_request_time = time.monotonic()
+
+    async def _vehicle_rate_limit(self) -> None:
+        """Apply independent pacing to Kaluza/Firestore vehicle requests."""
+        async with self._vehicle_rate_limit_lock:
+            if self._vehicle_last_request_time is not None:
+                elapsed = time.monotonic() - self._vehicle_last_request_time
+                if elapsed < MIN_REQUEST_INTERVAL_SECONDS:
+                    await asyncio.sleep(MIN_REQUEST_INTERVAL_SECONDS - elapsed)
+            self._vehicle_last_request_time = time.monotonic()
+
+    @staticmethod
+    def _parse_retry_after(headers: Any) -> float:
+        """Parse a bounded numeric Retry-After delay."""
+        raw = headers.get("Retry-After") if headers else None
+        if isinstance(raw, str):
+            try:
+                delay = float(raw.strip())
+            except ValueError:
+                return 1.0
+            if delay > 0:
+                return min(delay, _MAX_RETRY_AFTER_SECONDS)
+        return 1.0
 
     def _graphql_headers(self, referer_path: str = "/") -> dict[str, str]:
         """Build standard GraphQL request headers.
@@ -515,7 +607,6 @@ class OVOEnergyAUApiClient:
             OVOEnergyAUApiClientError: On GraphQL errors
         """
         await self._ensure_authenticated()
-        await self._rate_limit()
 
         payload = {
             "operationName": operation_name,
@@ -523,51 +614,73 @@ class OVOEnergyAUApiClient:
             "query": query,
         }
 
+        retry_after_delay: float | None = None
         try:
-            async with self._session.post(
-                GRAPHQL_URL,
-                json=payload,
-                headers=self._graphql_headers(referer_path),
-                # aiohttp strips Authorization across origins, but retains our
-                # custom myovo-id-token header. Refuse forwarding credentials.
-                allow_redirects=False,
-            ) as response:
-                if 300 <= response.status < 400:
-                    raise OVOEnergyAUApiClientCommunicationError("Unexpected redirect from OVO API")
-                response.raise_for_status()
-
-                content_type = response.headers.get("Content-Type", "")
-                if "application/json" not in content_type:
-                    raise OVOEnergyAUApiClientCommunicationError(
-                        "OVO returned a non-JSON response"
-                    )
-
-                data = await response.json()
-                if not isinstance(data, dict):
-                    raise OVOEnergyAUApiClientError("Invalid GraphQL response")
-
-                # Check for GraphQL errors
-                if data.get("errors"):
-                    raise OVOEnergyAUApiClientError("OVO returned GraphQL errors")
-
-                # Extract result
-                if not isinstance(data.get("data"), dict) or result_key not in data["data"]:
-                    raise OVOEnergyAUApiClientError("Invalid response from API")
-
-                result = data["data"].get(result_key)
-                if result is None:
-                    if allow_null_result:
-                        _LOGGER.info(
-                            "%s returned null - data may not be available", result_key
+            async with self._graphql_semaphore:
+                await self._rate_limit()
+                async with self._session.post(
+                    GRAPHQL_URL,
+                    json=payload,
+                    headers=self._graphql_headers(referer_path),
+                    # aiohttp strips Authorization across origins, but retains our
+                    # custom myovo-id-token header. Refuse forwarding credentials.
+                    allow_redirects=False,
+                    timeout=_API_TIMEOUT,
+                ) as response:
+                    if 300 <= response.status < 400:
+                        raise OVOEnergyAUApiClientCommunicationError("Unexpected redirect from OVO API")
+                    if response.status == 429 and not _retried:
+                        retry_after_delay = self._parse_retry_after(
+                            getattr(response, "headers", None)
                         )
-                        return {}
-                    raise OVOEnergyAUApiClientError(
-                        f"Missing {result_key} in response"
-                    )
+                    else:
+                        response.raise_for_status()
 
-                if not isinstance(result, dict):
-                    raise OVOEnergyAUApiClientError("Invalid GraphQL result")
-                return result
+                        content_type = response.headers.get("Content-Type", "")
+                        if "application/json" not in content_type:
+                            raise OVOEnergyAUApiClientCommunicationError(
+                                "OVO returned a non-JSON response"
+                            )
+
+                        data = await response.json()
+                        if not isinstance(data, dict):
+                            raise OVOEnergyAUApiClientError("Invalid GraphQL response")
+
+                        # Check for GraphQL errors
+                        if data.get("errors"):
+                            raise OVOEnergyAUApiClientError("OVO returned GraphQL errors")
+
+                        # Extract result
+                        if not isinstance(data.get("data"), dict) or result_key not in data["data"]:
+                            raise OVOEnergyAUApiClientError("Invalid response from API")
+
+                        result = data["data"].get(result_key)
+                        if result is None:
+                            if allow_null_result:
+                                _LOGGER.info(
+                                    "%s returned null - data may not be available", result_key
+                                )
+                                return {}
+                            raise OVOEnergyAUApiClientError(
+                                f"Missing {result_key} in response"
+                            )
+
+                        if not isinstance(result, dict):
+                            raise OVOEnergyAUApiClientError("Invalid GraphQL result")
+                        return result
+
+            if retry_after_delay is not None:
+                _LOGGER.debug(
+                    "Got 429 from OVO GraphQL (%s), retrying after %.1fs",
+                    operation_name,
+                    retry_after_delay,
+                )
+                await asyncio.sleep(retry_after_delay)
+                return await self._graphql_request(
+                    operation_name, query, variables, result_key,
+                    referer_path, allow_null_result, _retried=True,
+                )
+            raise OVOEnergyAUApiClientCommunicationError("Error communicating with OVO API")
 
         except OVOEnergyAUApiClientError:
             raise
